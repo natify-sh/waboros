@@ -321,10 +321,16 @@ it before the C core.
 * **Materialising the LIR as a list** (D26 rejected it): not needed to fix the names.
 
 ## Open questions
-* **Q1.** `IntEnum` (proposed), `Literal` strings, or plain integers?
-* **Q2.** Per-family numbering from 0 (proposed), or one numbering across families?
+* **Q1.** `IntEnum` (proposed), `Literal` strings, or plain integers? **Answer (maintainer
+  2026-11-27): `IntEnum`.**
+* **Q2.** Per-family numbering from 0 (proposed), or one numbering across families? **Answer
+  (maintainer 2026-11-28): per family from 0.**
 * **Q3.** Merge `extend32_s`/`extend_i32_s` into `SEXT32` and `wrap`/`extend_i32_u` into `ZEXT32`
-  (proposed; no byte changes)? Or keep the wasm-derived names for traceability?
+  (proposed; no byte changes)? Or keep the wasm-derived names for traceability? **Answer
+  (maintainer 2026-11-28): merge for now.** The merge holds because D39 keeps every i32 value
+  zero-extended in a 64-bit register (LESSONS 5) and `unop` still receives `wide`: a backend
+  whose i32 values are not zero-extended (the 32-bit hosts with register pairs, backlog) needs
+  the four members back, together with its D39 amendment.
 * **Q4.** `jit-sljit` re-derives the R3 checks instead of implementing the 18 `ll_*` operations,
   each of which maps onto 1-4 sljit calls. Should it move onto `lower.py` before the C core (a
   separate step, about −120/+80 lines in `tests/sljit/backend.py`, `jit-sljit` bytes change,
