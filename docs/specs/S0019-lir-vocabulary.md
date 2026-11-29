@@ -351,7 +351,9 @@ it before the C core.
   (`V128_GLOBAL_GET`, `V128_GLOBAL_SET` in `lir.py`); D39 unchanged.**
 * **Q8.** Write D39's `here()` / `c_entry()` / `host_thunk()` result as "an opaque position the
   backend maps to an offset in `finish`" (what `jit-sljit` already does)? It is a text change,
-  for the C core.
+  for the C core. **Answer (maintainer 2026-11-29): yes; D39 carries the clarification.**
 
 ## Changes
 * 2026-11-27: created (draft): inventory, sljit mapping, flags, proposal.
+* 2026-11-29: Q1-Q8 answered by the maintainer (the answers under "Open questions"); D39 clarified
+  for Q8 (opaque positions).
