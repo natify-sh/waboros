@@ -344,6 +344,8 @@ it before the C core.
   bytes. **Answer (maintainer 2026-11-29): none; F1-F17 stay in the backends.**
 * **Q6.** `jump_table` in the C core: keep the binary search, or a position-independent table
   (label differences in the data area) where sljit allows it? To decide in the C core's spec.
+  **Answer (maintainer 2026-11-29): the C core's spec decides, with a measurement; the LIR method
+  `jump_table` does not change either way.**
 * **Q7.** The v128 globals: named constants under `simd` (proposed), or two methods of their own
   (a D39 amendment, both backends, bytes unchanged)?
 * **Q8.** Write D39's `here()` / `c_entry()` / `host_thunk()` result as "an opaque position the
