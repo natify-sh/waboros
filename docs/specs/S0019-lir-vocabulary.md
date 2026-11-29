@@ -336,7 +336,9 @@ it before the C core.
   separate step, about −120/+80 lines in `tests/sljit/backend.py`, `jit-sljit` bytes change,
   acceptance by behaviour: the spec suite and `spec_diff`), so that the C core ports one bounds
   implementation? Or should the C core do that when it is written? Is the low layer part of the
-  vocabulary the C core ports? (Proposed: yes, as its second tier, by method name.)
+  vocabulary the C core ports? (Proposed: yes, as its second tier, by method name.) **Answer
+  (maintainer 2026-11-29): (a), move `jit-sljit` onto `lower.py` as its own step before the C
+  core; the low layer is the vocabulary's second tier.**
 * **Q5.** Of F1-F17, does the maintainer want any moved into the core now? Proposed: none. F6
   (copysign/abs/neg as `binop`) is the only one that is semantically possible, and it changes
   bytes.
