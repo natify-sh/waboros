@@ -341,7 +341,7 @@ it before the C core.
   core; the low layer is the vocabulary's second tier.**
 * **Q5.** Of F1-F17, does the maintainer want any moved into the core now? Proposed: none. F6
   (copysign/abs/neg as `binop`) is the only one that is semantically possible, and it changes
-  bytes.
+  bytes. **Answer (maintainer 2026-11-29): none; F1-F17 stay in the backends.**
 * **Q6.** `jump_table` in the C core: keep the binary search, or a position-independent table
   (label differences in the data area) where sljit allows it? To decide in the C core's spec.
 * **Q7.** The v128 globals: named constants under `simd` (proposed), or two methods of their own
