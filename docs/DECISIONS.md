@@ -576,6 +576,13 @@ Amended six times: S0005 (D41) added the `simd` method and the meaning of a v128
 
 Added without an amendment (the rule above: a method only a new opcode reaches): S0008 (Q2 (a), step 3) added `wide(op, dst: Slot, args)` for the four wide-arithmetic opcodes `0xFC13`-`0xFC16`, in both backends: the low and high 64 bits into slots `dst.k`, `dst.k + 1` (the first operand's slots, each operand read before its slot is written), may write `tos` (the core spills it first), no flags live afterwards, no trap; read by a `reviewer` (S0008 step 4). The code of every module without these opcodes is unchanged on both JITs (D35 lists).
 
+Clarified, no change of a method or of code (maintainer, 2026-11-29; S0019 Q8): the `int` that
+`here()`, `c_entry()` and `host_thunk()` return is an **opaque position**, not necessarily a code
+offset. The core only stores it, passes it back (`rewind`) and hands it to the backend, which maps it
+to a code offset in `finish`. The two Python backends return the offset itself; `jit-sljit` returns
+a mark that `finish` resolves after sljit has generated the code, as the C core will. Code
+byte-identical on every JIT.
+
 ### D40. The project is renamed `waboros` (from `w2py`)
 Status: accepted (maintainer, 2026-11-01) · Date: 2026-11-01 · Supersedes: — · Evidence: the name `waboros` is free on PyPI (`https://pypi.org/pypi/waboros/json` -> 404 on 2026-11-01)
 
