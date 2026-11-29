@@ -347,7 +347,8 @@ it before the C core.
   **Answer (maintainer 2026-11-29): the C core's spec decides, with a measurement; the LIR method
   `jump_table` does not change either way.**
 * **Q7.** The v128 globals: named constants under `simd` (proposed), or two methods of their own
-  (a D39 amendment, both backends, bytes unchanged)?
+  (a D39 amendment, both backends, bytes unchanged)? **Answer (maintainer 2026-11-29): named constants
+  (`V128_GLOBAL_GET`, `V128_GLOBAL_SET` in `lir.py`); D39 unchanged.**
 * **Q8.** Write D39's `here()` / `c_entry()` / `host_thunk()` result as "an opaque position the
   backend maps to an offset in `finish`" (what `jit-sljit` already does)? It is a text change,
   for the C core.
