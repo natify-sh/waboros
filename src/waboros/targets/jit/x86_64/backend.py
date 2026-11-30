@@ -17,7 +17,7 @@ from typing import cast
 
 from waboros.targets.base import TrapCode
 from waboros.targets.jit.common import gc, lower
-from waboros.targets.jit.common.backend import NEGATE, SWAP, AddK, Dst, Imm, Operand, Reg, Slot
+from waboros.targets.jit.common.backend import AddK, Dst, Imm, Operand, Reg, Slot
 from waboros.targets.jit.common.compiler import EXN, SUPPORTED, WIDEOPS
 from waboros.targets.jit.common.context import (
     EXCEPTION,
@@ -28,6 +28,23 @@ from waboros.targets.jit.common.context import (
     STATUS_INTERRUPT,
     TAIL_SWITCH,
     VSTACK_LIMIT,
+)
+from waboros.targets.jit.common.lir import (
+    CONV,
+    F64,
+    I32,
+    I64,
+    NEGATE,
+    SWAP,
+    BinOp,
+    Cond,
+    Conv,
+    DivOp,
+    FBinOp,
+    FCond,
+    FUnOp,
+    UnOp,
+    WideOp,
 )
 from waboros.targets.jit.x86_64 import simd as v128
 from waboros.targets.jit.x86_64.abi import MEM0, POOL_VOLATILE
@@ -56,9 +73,18 @@ from waboros.targets.jit.x86_64.encoder import (
 POOL = (RBX, RBP, RSI, RDI, R8, R9, R10, R11)  # pinnable; never used by the trampolines' roles
 HOP = 0x80000001  # private status (S0015, bit 31): a body returns it to its module's C entry to hop
 STATUS_MISALIGNED = 255  # test builds only (`check_align`): a call site found rsp % 16 != 0
-CC = {"eq": "e", "ne": "ne", "lt_s": "l", "lt_u": "b", "gt_s": "g", "gt_u": "a", "le_s": "le",
-      "le_u": "be", "ge_s": "ge", "ge_u": "ae"}  # fmt: skip
-SHIFTS = {"shl": "shl", "shr_s": "sar", "shr_u": "shr", "rotl": "rol", "rotr": "ror"}
+# the LIR selectors (lir.py, S0019) onto the encoder's mnemonics; CC is indexed by Cond
+CC = ("e", "ne", "l", "b", "g", "a", "le", "be", "ge", "ae")
+B, U, FB, FU = BinOp, UnOp, FBinOp, FUnOp
+SHIFTS = {B.SHL: "shl", B.SHR_S: "sar", B.SHR_U: "shr", B.ROTL: "rol", B.ROTR: "ror"}
+ALU_OF = {B.ADD: "add", B.SUB: "sub", B.AND: "and", B.OR: "or", B.XOR: "xor"}
+SSE_OF = {FB.ADD: "add", FB.SUB: "sub", FB.MUL: "mul", FB.DIV: "div", FB.MIN: "min",
+          FB.MAX: "max"}  # fmt: skip
+FCC = {FCond.EQ: "e", FCond.NE: "ne", FCond.GT: "a", FCond.GE: "ae"}  # lt/le are swapped first
+DIV_SIGNED = frozenset((DivOp.DIV_S, DivOp.REM_S))
+DIV_REM = frozenset((DivOp.REM_S, DivOp.REM_U))
+CLZ_CTZ, EXTEND8_16 = frozenset((U.CLZ, U.CTZ)), frozenset((U.EXTEND8_S, U.EXTEND16_S))
+MIN_MAX, ABS_NEG = frozenset((FB.MIN, FB.MAX)), frozenset((FU.ABS, FU.NEG))
 M32, M64 = 0xFFFFFFFF, (1 << 64) - 1
 
 
@@ -227,7 +253,7 @@ class Backend:
             a.mov(RCX, _slot(src.k), w=True)
             a.mov(m, RCX, w=True)
 
-    def binop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def binop(self, op: BinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         if op in SHIFTS:  # x86 masks the count by 31 / 63, as wasm does
             if isinstance(y, Imm):
@@ -241,27 +267,27 @@ class Backend:
                 a.shift(SHIFTS[op], d, None, w=w)
             return
         if isinstance(y, Reg) and y.id == d and not (isinstance(x, Reg) and x.id == d):
-            if op == "sub":
+            if op == B.SUB:
                 self.move(Reg(RCX), y, w)
                 y = Reg(RCX)
             else:  # commutative
                 x, y = y, x
         self.move(dst, x, w)
         imm = _imm32(y, w)
-        if op == "mul":
+        if op == B.MUL:
             if imm is not None:
                 a.imul_imm(d, d, imm, w=w)
             else:
                 a.imul(d, self._rm(y, RCX, w), w=w)
         elif imm is not None:
-            a.alu_imm(op, d, imm, w=w)
+            a.alu_imm(ALU_OF[op], d, imm, w=w)
         else:
-            a.alu(op, d, self._rm(y, RCX, w), w=w)
+            a.alu(ALU_OF[op], d, self._rm(y, RCX, w), w=w)
 
-    def divrem(self, f: Frame, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def divrem(self, f: Frame, op: DivOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         """Explicit checks (D10): the CPU faults on a zero divisor and on INT_MIN / -1."""
         a, w, mask = self.a, wide, M64 if wide else M32
-        signed, rem = op.endswith("_s"), op.startswith("rem")
+        signed, rem = op in DIV_SIGNED, op in DIV_REM
         known = y.value & mask if isinstance(y, Imm) else None
         self.move(Reg(RCX), y, w)
         if not known:
@@ -297,13 +323,13 @@ class Backend:
         if dst.id != res:
             a.mov(dst.id, res, w=w)
 
-    def wide(self, op: str, dst: Slot, args: tuple[Operand, ...]) -> None:
+    def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None:
         """S0008: add/adc or sub/sbb through rcx with only `mov` between them (LESSONS 1: CF
         carries into the high half; an imm64 goes to rdx by movabs); mul/imul rcx into rdx:rax,
         `y` read first as divrem does (it may be in tos = rax, LESSONS 32). 64-bit forms only."""
         a = self.a
-        if op in ("add128", "sub128"):
-            lo, hi = ("add", "adc") if op == "add128" else ("sub", "sbb")
+        if op == WideOp.ADD128 or op == WideOp.SUB128:
+            lo, hi = ("add", "adc") if op == WideOp.ADD128 else ("sub", "sbb")
             for k, (alu, x, y) in enumerate(((lo, args[0], args[2]), (hi, args[1], args[3]))):
                 if isinstance(x, Imm):
                     a.mov_imm(RCX, x.value, w=True)  # never `xor`: CF is live after the first
@@ -318,16 +344,16 @@ class Backend:
             return
         self.move(Reg(RCX), args[1], True)
         self.move(Reg(RAX), args[0], True)
-        a.unary("imul" if op == "mul_wide_s" else "mul", RCX, w=True)
+        a.unary("imul" if op == WideOp.MUL_WIDE_S else "mul", RCX, w=True)
         a.mov(_slot(dst.k), RAX, w=True)
         a.mov(_slot(dst.k + 1), RDX, w=True)
 
-    def unop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def unop(self, op: UnOp, dst: Reg, x: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         bits = 64 if w else 32
-        if op in ("clz", "ctz"):  # bsr/bsf leave ZF set and the result undefined on zero
+        if op in CLZ_CTZ:  # bsr/bsf leave ZF set and the result undefined on zero
             src = self._rm(x, RCX, w)
-            if op == "clz":
+            if op == U.CLZ:
                 a.bsr(d, src, w=w)
                 a.mov_imm(RDX, 2 * bits - 1)  # mov: the flags survive
                 a.cmov("e", d, RDX, w=w)
@@ -336,7 +362,7 @@ class Backend:
                 a.bsf(d, src, w=w)
                 a.mov_imm(RDX, bits)
                 a.cmov("e", d, RDX, w=w)
-        elif op == "popcnt":  # SWAR (x86-64-v1 has no popcnt)
+        elif op == U.POPCNT:  # SWAR (x86-64-v1 has no popcnt)
             self.move(dst, x, w)
             k = [0x5555555555555555, 0x3333333333333333, 0x0F0F0F0F0F0F0F0F, 0x0101010101010101]
             if not w:
@@ -360,13 +386,13 @@ class Backend:
             else:
                 a.imul_imm(d, d, k[3])
             a.shift("shr", d, bits - 8, w=w)
-        elif op in ("extend8_s", "extend16_s"):
+        elif op in EXTEND8_16:
             src = self._rm(x, RCX, w)
-            a.movsx(d, src, 8 if op == "extend8_s" else 16, w=w)
-        elif op in ("extend32_s", "extend_i32_s"):
+            a.movsx(d, src, 8 if op == U.EXTEND8_S else 16, w=w)
+        elif op == U.SEXT32:
             a.movsx(d, self._rm(x, RCX, False), 32)
-        else:  # extend_i32_u, wrap: the low 32 bits, zero-extended
-            assert op in ("extend_i32_u", "wrap"), op
+        else:  # the low 32 bits, zero-extended
+            assert op == U.ZEXT32, op
             if isinstance(x, Reg):  # even when x is d: `move` skips that, the upper half must go
                 a.mov(d, x.id, w=False)
             else:
@@ -379,7 +405,7 @@ class Backend:
         else:
             self.a.alu_imm("and", r, k)
 
-    def _cmp(self, cond: str, x: Operand, y: Operand, wide: bool) -> str:
+    def _cmp(self, cond: Cond, x: Operand, y: Operand, wide: bool) -> Cond:
         """Emit the compare (only `mov` may follow before the consumer); the condition to test,
         swapped if the operands were."""
         a, w = self.a, wide
@@ -400,17 +426,17 @@ class Backend:
             a.alu("cmp", lhs, self._rm(y, RDX, w), w=w)
         return cond
 
-    def cmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def cmp_set(self, cond: Cond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         cond = self._cmp(cond, x, y, wide)
         self.a.setcc(CC[cond], dst.id)
         self.a.movzx(dst.id, dst.id, 8)
 
-    def cmp_branch(self, cond: str, x: Operand, y: Operand, label: Label, wide: bool) -> None:
+    def cmp_branch(self, cond: Cond, x: Operand, y: Operand, label: Label, wide: bool) -> None:
         cond = self._cmp(cond, x, y, wide)
         self.a.jcc(CC[cond], label)
 
     def select_cmp(
-        self, cond: str, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
+        self, cond: Cond, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
         wv: bool,
     ) -> None:  # fmt: skip
         """dst = t if (x cond y) else e; both values are already computed (LESSONS 28)."""
@@ -483,9 +509,9 @@ class Backend:
         else:
             self.a.alu_imm("and", r, 0x80000000)
 
-    def fbinop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fbinop(self, op: FBinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
-        if op == "copysign":  # bit operations: NaN payloads stay exact
+        if op == FB.COPYSIGN:  # bit operations: NaN payloads stay exact
             self.move(Reg(RCX), y, w)
             self.move(dst, x, w)
             if w:
@@ -496,7 +522,7 @@ class Backend:
             a.alu("or", d, RCX, w=w)
             return
         self._xmm(0, x, w)
-        if op in ("min", "max"):
+        if op in MIN_MAX:
             # wasm: NaN if either is NaN; min(-0, +0) = -0, max = +0. minss/maxss return the
             # second operand in both cases, so equal and unordered take their own paths (the
             # same split as Winch's and Liftoff's x64 lowering).
@@ -505,40 +531,40 @@ class Backend:
             a.ucomis(0, 1, w)
             a.jcc("ne", ordered, short=True)
             a.jcc("p", nan, short=True)
-            a.sse("or" if op == "min" else "and", 0, 1, w)  # equal: only the sign bits differ
+            a.sse("or" if op == FB.MIN else "and", 0, 1, w)  # equal: only the sign bits differ
             a.jmp(done, short=True)
             a.bind(nan)
             a.sse("add", 0, 1, w)  # a quiet NaN from the NaN operand(s)
             a.jmp(done, short=True)
             a.bind(ordered)
-            a.sse(op, 0, 1, w)
+            a.sse(SSE_OF[op], 0, 1, w)
             a.bind(done)
         elif isinstance(y, Slot):
-            a.sse(op, 0, _slot(y.k), w)
+            a.sse(SSE_OF[op], 0, _slot(y.k), w)
         else:
             self._xmm(1, y, w)
-            a.sse(op, 0, 1, w)
+            a.sse(SSE_OF[op], 0, 1, w)
         a.movq_from_xmm(d, 0, w)
 
-    def funop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def funop(self, op: FUnOp, dst: Reg, x: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
-        if op in ("abs", "neg"):  # bit operations: NaN payloads stay exact
+        if op in ABS_NEG:  # bit operations: NaN payloads stay exact
             self.move(dst, x, w)
             if w:
-                a.bt_imm("btr" if op == "abs" else "btc", d, 63, w=True)
+                a.bt_imm("btr" if op == FU.ABS else "btc", d, 63, w=True)
             else:
                 a.alu_imm(
-                    "and" if op == "abs" else "xor", d, 0x7FFFFFFF if op == "abs" else 1 << 31
+                    "and" if op == FU.ABS else "xor", d, 0x7FFFFFFF if op == FU.ABS else 1 << 31
                 )
             return
-        if op == "sqrt":
+        if op == FU.SQRT:
             self._xmm(0, x, w)
             a.sse("sqrt", 0, 0, w)
             a.movq_from_xmm(d, 0, w)
             return
         self._round(op, d, x, w)
 
-    def _round(self, op: str, d: int, x: Operand, w: bool) -> None:
+    def _round(self, op: FUnOp, d: int, x: Operand, w: bool) -> None:
         """ceil/floor/trunc/nearest without SSE4.1 `round*` (D24). |x| >= 2**52 (2**23 for f32),
         inf and NaN are integral already: x + 0.0 (quiets a NaN). Otherwise trunc goes through
         cvtt + cvtsi; nearest adds and subtracts 2**52 on |x| (rounds to even by MXCSR); the
@@ -558,7 +584,7 @@ class Backend:
             a.alu_imm("cmp", RDX, big_bits)
         big, done = a.label(), a.label()
         a.jcc("ae", big)  # unsigned bit compare: NaN and inf are above 2**52 too
-        if op == "nearest":
+        if op == FU.NEAREST:
             a.movq_to_xmm(1, RDX, w)
             if not w:
                 a.mov_imm(d, big_bits)
@@ -571,12 +597,12 @@ class Backend:
         a.movq_from_xmm(d, 1, w)
         self._sign_only(RCX, w)
         a.alu("or", d, RCX, w=w)
-        if op in ("floor", "ceil"):
+        if op == FU.FLOOR or op == FU.CEIL:
             a.movq_to_xmm(1, d, w)
             a.ucomis(1, 0, w)  # trunc(x) vs x
-            a.jcc("be" if op == "floor" else "ae", done)
+            a.jcc("be" if op == FU.FLOOR else "ae", done)
             self._kxmm(2, 1.0, w)
-            a.sse("sub" if op == "floor" else "add", 1, 2, w)
+            a.sse("sub" if op == FU.FLOOR else "add", 1, 2, w)
             a.movq_from_xmm(d, 1, w)
         a.jmp(done)
         a.bind(big)
@@ -585,39 +611,37 @@ class Backend:
         a.movq_from_xmm(d, 0, w)
         a.bind(done)
 
-    def fcmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fcmp_set(self, cond: FCond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         """ucomis: unordered sets ZF PF CF, so lt/le are gt/ge swapped (above/above-or-equal are
         false on NaN), eq needs PF clear and ne is true on PF."""
         a, d, w = self.a, dst.id, wide
-        if cond in ("lt", "le"):
-            x, y, cond = y, x, "gt" if cond == "lt" else "ge"
+        if cond == FCond.LT or cond == FCond.LE:
+            x, y, cond = y, x, FCond.GT if cond == FCond.LT else FCond.GE
         self._xmm(0, x, w)
         if isinstance(y, Slot):
             a.ucomis(0, _slot(y.k), w)
         else:
             self._xmm(1, y, w)
             a.ucomis(0, 1, w)
-        a.setcc({"eq": "e", "ne": "ne", "gt": "a", "ge": "ae"}[cond], d)
+        a.setcc(FCC[cond], d)
         a.movzx(d, d, 8)
-        if cond in ("eq", "ne"):  # only mov/movzx between ucomis and the cmov (LESSONS 1)
-            a.mov_imm(RCX, int(cond == "ne"))
+        if cond == FCond.EQ or cond == FCond.NE:  # only mov/movzx between ucomis and the cmov
+            a.mov_imm(RCX, int(cond == FCond.NE))  # (LESSONS 1)
             a.cmov("p", d, RCX)
 
-    def convert(self, f: Frame, op: str, dst: Reg, x: Operand) -> None:
+    def convert(self, f: Frame, op: Conv, dst: Reg, x: Operand) -> None:
         a, d = self.a, dst.id
-        rt, name = op.split(".")
-        parts = name.split("_")
-        if parts[0] == "trunc":
-            sat = parts[1] == "sat"
-            self._trunc(f, d, x, parts[-2] == "f64", rt == "i64", parts[-1] == "s", sat)
+        rt, src, signed, sat = CONV[op]
+        if rt == I32 or rt == I64:  # trunc, trunc_sat
+            self._trunc(f, d, x, src == F64, rt == I64, signed, sat)
             return
-        double = rt == "f64"
-        if parts[0] in ("demote", "promote"):
+        double = rt == F64
+        if src != I32 and src != I64:  # demote, promote
             self._xmm(0, x, not double)
             a.cvtff(0, 0, not double)
             a.movq_from_xmm(d, 0, double)
             return
-        src64, signed = parts[1] == "i64", parts[2] == "s"
+        src64 = src == I64
         self.move(Reg(RCX), x, src64)  # an i32 is zero-extended: its 64-bit value is unsigned
         if not src64:  # i32_s converts the 32-bit register, i32_u the zero-extended 64-bit one
             self._cvtsi(0, RCX, double, not signed)
@@ -833,11 +857,11 @@ class Backend:
         a.jcc("b", label)
         return dst
 
-    def ll_jcmp(self, cond: str, x: int, y: int | Mem, label: Label) -> None:
+    def ll_jcmp(self, cond: Cond, x: int, y: int | Mem, label: Label) -> None:
         self.a.alu("cmp", x, y, w=True)
         self.a.jcc(CC[cond], label)
 
-    def ll_jcmp_imm(self, cond: str, x: int | Mem, v: int, label: Label) -> None:
+    def ll_jcmp_imm(self, cond: Cond, x: int | Mem, v: int, label: Label) -> None:
         """x cond v, 0 <= v < 2**64: `cmp x, imm32` for v < 2**31, else through rdx."""
         if v < 1 << 31:
             self.a.alu_imm("cmp", x, v, w=True)

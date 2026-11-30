@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D24, D26, D35, D39, D44, D45, D47, R3, S0004, S0006, S0007, S0009]
 owner: maintainer
-updated: 2026-11-05
+updated: 2026-11-30
 ---
 
 # S0011 JIT low layer: wasm memory semantics written once over per-architecture operations
@@ -182,7 +182,7 @@ Operand kinds:
   back: x86-64 returns a register or a `Mem` on the context, aarch64 returns a register it has
   loaded.
 * **labels:** the backend's `Label`.
-* **conditions:** D39's names, unsigned 64-bit.
+* **conditions:** `lir.Cond` (the D39 conditions, S0019), unsigned 64-bit.
 
 General rules, for every op:
 * **Registers.** An op writes only the registers its row lists: its scratch registers, its
@@ -557,3 +557,6 @@ A step that needs more than its size stops and reports. **Docs per step** (STAND
     "S0011 step 4").
   * New test: i64 memory `$e` of minimum 0 pages in `test_boundaries_match_pyc`, the carry path
     without an offset, grown to 1 page and loaded at the bound.
+* 2026-11-30: the conditions the shared layer passes to `ll_jcmp` and `ll_jcmp_imm` are members of
+  `lir.Cond` instead of strings ([S0019](S0019-lir-vocabulary.md) step 1); the code is unchanged
+  (D35 lists identical on both targets in both modes).

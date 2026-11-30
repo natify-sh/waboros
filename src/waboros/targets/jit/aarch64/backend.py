@@ -35,7 +35,7 @@ from waboros.targets.jit.aarch64.encoder import (
     invert,
 )
 from waboros.targets.jit.common import gc, lower
-from waboros.targets.jit.common.backend import SWAP, AddK, Dst, Imm, Operand, Reg, Slot
+from waboros.targets.jit.common.backend import AddK, Dst, Imm, Operand, Reg, Slot
 from waboros.targets.jit.common.compiler import EXN, SUPPORTED, WIDEOPS
 from waboros.targets.jit.common.context import (
     EXCEPTION,
@@ -47,13 +47,40 @@ from waboros.targets.jit.common.context import (
     TAIL_SWITCH,
     VSTACK_LIMIT,
 )
+from waboros.targets.jit.common.lir import (
+    CONV,
+    F64,
+    I32,
+    I64,
+    SWAP,
+    BinOp,
+    Cond,
+    Conv,
+    DivOp,
+    FBinOp,
+    FCond,
+    FUnOp,
+    UnOp,
+    WideOp,
+)
 
 POOL = (19, 20, 21, 22, 23, 24, 2, 3, 4, 5, 6, 7, 8)
 HOP = 0x80000001  # private status (S0015, bit 31): a body returns it to its module's C entry to hop
-CC = {"eq": "eq", "ne": "ne", "lt_s": "lt", "lt_u": "lo", "gt_s": "gt", "gt_u": "hi", "le_s": "le",
-      "le_u": "ls", "ge_s": "ge", "ge_u": "hs"}  # fmt: skip
-LOGIC = {"and": "and", "or": "orr", "xor": "eor"}
-SHIFTS = {"shl": "lslv", "shr_s": "asrv", "shr_u": "lsrv", "rotr": "rorv"}
+# the LIR selectors (lir.py, S0019) onto the encoder's mnemonics; CC is indexed by Cond
+CC = ("eq", "ne", "lt", "lo", "gt", "hi", "le", "ls", "ge", "hs")
+B, U, FB, FU = BinOp, UnOp, FBinOp, FUnOp
+LOGIC = {B.AND: "and", B.OR: "orr", B.XOR: "eor"}
+SHIFTS = {B.SHL: "lslv", B.SHR_S: "asrv", B.SHR_U: "lsrv", B.ROTR: "rorv"}
+ADDSUB_OF, FLIP = {B.ADD: "add", B.SUB: "sub"}, {B.ADD: "sub", B.SUB: "add"}
+FP2_OF = {FB.ADD: "add", FB.SUB: "sub", FB.MUL: "mul", FB.DIV: "div", FB.MIN: "min",
+          FB.MAX: "max"}  # fmt: skip
+FP1_OF = {FU.CEIL: "frintp", FU.FLOOR: "frintm", FU.TRUNC: "frintz", FU.NEAREST: "frintn",
+          FU.SQRT: "sqrt"}  # fmt: skip
+FCC = ("eq", "ne", "mi", "gt", "ls", "ge")  # indexed by FCond
+DIV_SIGNED = frozenset((DivOp.DIV_S, DivOp.REM_S))
+DIV_REM = frozenset((DivOp.REM_S, DivOp.REM_U))
+SHR, EXTEND8_16 = frozenset((B.SHR_U, B.SHR_S)), frozenset((U.EXTEND8_S, U.EXTEND16_S))
+ABS_NEG, EQ_NE = frozenset((FU.ABS, FU.NEG)), frozenset((Cond.EQ, Cond.NE))
 M32, M64 = 0xFFFFFFFF, (1 << 64) - 1
 
 
@@ -431,49 +458,49 @@ class Backend:
         elif not (isinstance(src, Slot) and src.k == dst.k):
             self._word(False, self._r(src, 16, True), FRAME, 8 * dst.k)
 
-    def binop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def binop(self, op: BinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         bits = 64 if w else 32
         if isinstance(y, Imm):
             v = y.value & ((1 << bits) - 1)
             neg = -v & ((1 << bits) - 1)
-            if op in SHIFTS or op == "rotl":  # constant counts masked here, as wasm does
+            if op in SHIFTS or op == B.ROTL:  # constant counts masked here, as wasm does
                 xr, n = self._r(x, 9, w), v & (bits - 1)
                 if not n:
                     a.mov(d, xr, w)
-                elif op == "shl":
+                elif op == B.SHL:
                     a.bfm("ubfm", d, xr, bits - n, bits - 1 - n, w)
-                elif op in ("shr_u", "shr_s"):
-                    a.bfm("ubfm" if op == "shr_u" else "sbfm", d, xr, n, bits - 1, w)
+                elif op in SHR:
+                    a.bfm("ubfm" if op == B.SHR_U else "sbfm", d, xr, n, bits - 1, w)
                 else:
-                    a.extr(d, xr, xr, n if op == "rotr" else bits - n, w)
+                    a.extr(d, xr, xr, n if op == B.ROTR else bits - n, w)
                 return
-            if op in ("add", "sub") and (_imm12(v) or _imm12(neg)):
+            if op in ADDSUB_OF and (_imm12(v) or _imm12(neg)):
                 xr = self._r(x, 9, w, zr=False)
-                flip = {"add": "sub", "sub": "add"}
-                a.addsub_imm(op if _imm12(v) else flip[op], d, xr, v if _imm12(v) else neg, w)
+                k = _imm12(v)
+                a.addsub_imm(ADDSUB_OF[op] if k else FLIP[op], d, xr, v if k else neg, w)
                 return
             if op in LOGIC and bitmask(v, w) is not None:
                 a.logic_imm(LOGIC[op], d, self._r(x, 9, w), v, w)
                 return
         xr, yr = self._r(x, 9, w), self._r(y, 10, w)
-        if op == "mul":
+        if op == B.MUL:
             a.madd(d, xr, yr, ZR, w)
-        elif op in ("add", "sub"):
-            a.addsub(op, d, xr, yr, w)
+        elif op in ADDSUB_OF:
+            a.addsub(ADDSUB_OF[op], d, xr, yr, w)
         elif op in LOGIC:
             a.logic(LOGIC[op], d, xr, yr, w)
-        elif op == "rotl":  # rotl by y = rotr by -y (rorv takes the count modulo the width)
+        elif op == B.ROTL:  # rotl by y = rotr by -y (rorv takes the count modulo the width)
             a.addsub("sub", 11, ZR, yr, w)
             a.dp2("rorv", d, xr, 11, w)
         else:
             a.dp2(SHIFTS[op], d, xr, yr, w)
 
-    def divrem(self, f: Frame, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def divrem(self, f: Frame, op: DivOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         """sdiv/udiv do not trap (x / 0 = 0, INT_MIN / -1 = INT_MIN): explicit checks (S0004).
         rem = x - (x / y) * y, which is 0 for INT_MIN rem -1 with no extra check."""
         a, w, mask = self.a, wide, M64 if wide else M32
-        signed, rem = op.endswith("_s"), op.startswith("rem")
+        signed, rem = op in DIV_SIGNED, op in DIV_REM
         known = y.value & mask if isinstance(y, Imm) else None
         xr, yr = self._r(x, 9, w), self._r(y, 10, w)
         if not known:
@@ -489,48 +516,48 @@ class Backend:
         else:
             a.dp2(div, dst.id, xr, yr, w)
 
-    def wide(self, op: str, dst: Slot, args: tuple[Operand, ...]) -> None:
+    def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None:
         """S0008: the operands into registers first (x9-x12; loads and moves leave the flags),
         then adds/adc or subs/sbc back to back (after subs C = NOT borrow, as sbc takes it), or
         mul plus umulh/smulh; both results through x13/x14 into their slots."""
         a = self.a
         rs = [self._r(x, 9 + i, True) for i, x in enumerate(args)]
-        if op in ("add128", "sub128"):
-            sub = op == "sub128"
+        if op == WideOp.ADD128 or op == WideOp.SUB128:
+            sub = op == WideOp.SUB128
             a.addsub("subs" if sub else "adds", 13, rs[0], rs[2])
             a.adc(14, rs[1], rs[3], sub=sub)
         else:
             a.madd(13, rs[0], rs[1], ZR)
-            a.mulh(14, rs[0], rs[1], op == "mul_wide_s")
+            a.mulh(14, rs[0], rs[1], op == WideOp.MUL_WIDE_S)
         self._word(False, 13, FRAME, 8 * dst.k)
         self._word(False, 14, FRAME, 8 * dst.k + 8)
 
-    def unop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def unop(self, op: UnOp, dst: Reg, x: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
-        if op in ("extend_i32_u", "wrap"):  # the low 32 bits, zero-extended, even onto itself
+        if op == U.ZEXT32:  # the low 32 bits, zero-extended, even onto itself
             if isinstance(x, Reg):
                 a.mov(d, x.id, False)
             else:
                 self.move(dst, x, False)
             return
         xr = self._r(x, 9, w)
-        if op == "clz":
+        if op == U.CLZ:
             a.dp1("clz", d, xr, w)
-        elif op == "ctz":  # 32 / 64 for 0, as wasm
+        elif op == U.CTZ:  # 32 / 64 for 0, as wasm
             a.dp1("rbit", 9, xr, w)
             a.dp1("clz", d, 9, w)
-        elif op == "popcnt":  # Advanced SIMD is in the ARMv8.0 baseline
+        elif op == U.POPCNT:  # Advanced SIMD is in the ARMv8.0 baseline
             a.fmov_to(0, xr, w)
             a.cnt8b(0, 0)
             a.addv8b(0, 0)
             a.fmov_from(d, 0, False)
-        elif op in ("extend8_s", "extend16_s"):
-            a.bfm("sbfm", d, xr, 0, 7 if op == "extend8_s" else 15, w)
+        elif op in EXTEND8_16:
+            a.bfm("sbfm", d, xr, 0, 7 if op == U.EXTEND8_S else 15, w)
         else:
-            assert op in ("extend32_s", "extend_i32_s"), op
+            assert op == U.SEXT32, op
             a.bfm("sbfm", d, xr, 0, 31, True)
 
-    def _cmp(self, cond: str, x: Operand, y: Operand, wide: bool) -> str:
+    def _cmp(self, cond: Cond, x: Operand, y: Operand, wide: bool) -> str:
         """Emit the compare (the consumer must follow at once); the A64 condition to test."""
         a, w, mask = self.a, wide, M64 if wide else M32
         if isinstance(x, Imm) and not isinstance(y, Imm):
@@ -547,18 +574,18 @@ class Backend:
         a.cmp(xr, self._r(y, 10, w), w)
         return CC[cond]
 
-    def cmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def cmp_set(self, cond: Cond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         self.a.cset(dst.id, self._cmp(cond, x, y, wide))
 
-    def cmp_branch(self, cond: str, x: Operand, y: Operand, label: Label, wide: bool) -> None:
-        if cond in ("eq", "ne") and Imm(0) in (x, y):  # cbz/cbnz: no flags
+    def cmp_branch(self, cond: Cond, x: Operand, y: Operand, label: Label, wide: bool) -> None:
+        if cond in EQ_NE and Imm(0) in (x, y):  # cbz/cbnz: no flags
             r = self._r(y if x == Imm(0) else x, 9, wide)
-            self._cbz(r, label, wide, cond == "ne")
+            self._cbz(r, label, wide, cond == Cond.NE)
             return
         self._bcc(self._cmp(cond, x, y, wide), label)
 
     def select_cmp(
-        self, cond: str, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
+        self, cond: Cond, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
         wv: bool,
     ) -> None:  # fmt: skip
         """dst = t if (x cond y) else e; both values are already computed (LESSONS 28) and are
@@ -674,11 +701,11 @@ class Backend:
         self._bcc("hs", label)
         return dst
 
-    def ll_jcmp(self, cond: str, x: int, y: int, label: Label) -> None:
+    def ll_jcmp(self, cond: Cond, x: int, y: int, label: Label) -> None:
         self.a.cmp(x, y)
         self._bcc(CC[cond], label)
 
-    def ll_jcmp_imm(self, cond: str, x: int, v: int, label: Label) -> None:
+    def ll_jcmp_imm(self, cond: Cond, x: int, v: int, label: Label) -> None:
         """x cond v, 0 <= v < 2**64: `subs xzr, x, #imm12`, else v into x10 and `cmp`."""
         if _imm12(v):
             self.a.addsub_imm("subs", ZR, x, v)
@@ -821,10 +848,10 @@ class Backend:
         """v<v> = the bits of `o` (through x9)."""
         self.a.fmov_to(v, self._r(o, 9, wide), wide)
 
-    def fbinop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fbinop(self, op: FBinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         sign = 1 << (63 if w else 31)
-        if op == "copysign":  # bit operations: NaN payloads stay exact; y is read first
+        if op == FB.COPYSIGN:  # bit operations: NaN payloads stay exact; y is read first
             a.logic_imm("and", 11, self._r(y, 10, w), sign, w)
             a.logic_imm("and", d, self._r(x, 9, w), sign - 1, w)
             a.logic("orr", d, d, 11, w)
@@ -833,46 +860,42 @@ class Backend:
         # Cranelift's and Liftoff's arm64 lowering use them directly; fminnm/fmaxnm are not)
         self._v(0, x, w)
         self._v(1, y, w)
-        a.fp2(op, 0, 0, 1, w)
+        a.fp2(FP2_OF[op], 0, 0, 1, w)
         a.fmov_from(d, 0, w)
 
-    def funop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def funop(self, op: FUnOp, dst: Reg, x: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         sign = 1 << (63 if w else 31)
-        if op in ("abs", "neg"):  # bit operations: NaN payloads stay exact
+        if op in ABS_NEG:  # bit operations: NaN payloads stay exact
             xr = self._r(x, 9, w)
-            if op == "abs":
+            if op == FU.ABS:
                 a.logic_imm("and", d, xr, sign - 1, w)
             else:
                 a.logic_imm("eor", d, xr, sign, w)
             return
         self._v(0, x, w)
-        rnd = {"ceil": "frintp", "floor": "frintm", "trunc": "frintz", "nearest": "frintn"}
-        a.fp1(rnd.get(op, op), 0, 0, w)
+        a.fp1(FP1_OF[op], 0, 0, w)
         a.fmov_from(d, 0, w)
 
-    def fcmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fcmp_set(self, cond: FCond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         """fcmp: unordered sets C and V, so mi/ls/gt/ge/eq are false and ne true on NaN."""
         self._v(0, x, wide)
         self._v(1, y, wide)
         self.a.fcmp(0, 1, wide)
-        self.a.cset(dst.id, {"eq": "eq", "ne": "ne", "lt": "mi", "le": "ls", "gt": "gt",
-                             "ge": "ge"}[cond])  # fmt: skip
+        self.a.cset(dst.id, FCC[cond])
 
-    def convert(self, f: Frame, op: str, dst: Reg, x: Operand) -> None:
+    def convert(self, f: Frame, op: Conv, dst: Reg, x: Operand) -> None:
         a, d = self.a, dst.id
-        rt, name = op.split(".")
-        parts = name.split("_")
-        if parts[0] == "trunc":
-            sat, signed = parts[1] == "sat", parts[-1] == "s"
-            self._trunc(f, d, x, parts[-2] == "f64", rt == "i64", signed, sat)
+        rt, src, signed, sat = CONV[op]
+        if rt == I32 or rt == I64:  # trunc, trunc_sat
+            self._trunc(f, d, x, src == F64, rt == I64, signed, sat)
             return
-        double = rt == "f64"
-        if parts[0] in ("demote", "promote"):
+        double = rt == F64
+        if src != I32 and src != I64:  # demote, promote
             self._v(0, x, not double)
             a.fp1("fcvt", 0, 0, not double)
         else:  # scvtf/ucvtf round once, from the 32- or 64-bit register
-            src64, cvt = parts[1] == "i64", "scvtf" if parts[2] == "s" else "ucvtf"
+            src64, cvt = src == I64, "scvtf" if signed else "ucvtf"
             a.fcvt_int(cvt, self._r(x, 9, src64), 0, src64, double)
         a.fmov_from(d, 0, double)
 

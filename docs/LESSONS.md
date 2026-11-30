@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-11-24
+updated: 2026-11-30
 ---
 
 # Lessons
@@ -1349,3 +1349,15 @@ What went wrong or surprised us while building the PoC, so it is not found again
     Decision (maintainer, 2026-11-27): `pyc` stays as it is for CPython and PyPy; MicroPython is the
     `mpy` target's question (phase 7). Rule: "valid for the MicroPython flavour" is a claim that needs
     this run. Found: 2026-11-27.
+170. **Enumerated selectors compare as integers across families, and a short name can be shadowed.**
+    The LIR families of `lir.py` are `IntEnum`s numbered from 0 (S0019), so `Cond.NE == FCond.NE
+    == BinOp.SUB == 1`, and a table keyed by one family answers for a member of another; only
+    pyright's per-family types keep them apart, so a selector must never be passed as a bare `int`.
+    While moving `tests/sljit/backend.py` onto it, `from lir import I32` (the wasm type 0x7F) was
+    silently replaced by the module's own `I32 = ctypes.c_int32` further down. `convert` then sent
+    every conversion with an i32 side down the promote/demote path, and 11 modules of the D35 lists
+    changed, which is how it was found (ruff's F811 flags it too). Separately, the
+    `tools/artifact_dump.py` lists cannot stay identical across a source edit on a development
+    build: the compiler string in each `.wbo` carries `_own_digest()` of the sources (S0014 Q3),
+    so "identical artifacts" is shown by comparing the files with that string masked (S0017 P1
+    does the same). Found: 2026-11-30.

@@ -30,6 +30,7 @@ from waboros.targets.jit.common.context import (
     EXCEPTION,
     STATUS_EXCEPTION,
 )
+from waboros.targets.jit.common.lir import BinOp, Cond
 
 Site = tuple[int, int, int, int, int, int, int]  # ret, shift, ret_at, up, nslots, refs, live
 SiteMap = tuple[int, int, int, int, int, int]  # decoded: shift, ret_at, up, nslots, refs, live
@@ -253,14 +254,14 @@ def subtype(fn: Any, pc: int, h: int, rec: Any, ti: int, top: int, miss: Any) ->
     b.move(q, tos, True)
     b.ctx_load(tos, fn.m.layout.sig(fn.m.sigs[ti]), False)
     if final:
-        b.cmp_branch("ne", q, tos, miss, True)
+        b.cmp_branch(Cond.NE, q, tos, miss, True)
         return
     hit = b.new_label()
-    b.cmp_branch("eq", q, tos, hit, True)
+    b.cmp_branch(Cond.EQ, q, tos, hit, True)
     b.move(Slot(fn.L + h + 1), tos, True)
     b.call_record(fn.f, fn.m.layout.subtype(), fn.L + h)
     fn.site(pc, fn.L + h, h, top, True)
-    b.cmp_branch("eq", q, Imm(0), miss, True)
+    b.cmp_branch(Cond.EQ, q, Imm(0), miss, True)
     b.bind(hit)
 
 
@@ -334,12 +335,12 @@ def alloc(fn: Any, pc: int, word: int, size: Any, h: int) -> None:
     retry, slow = b.new_label(), b.new_label()
     b.bind(retry)
     b.load(f, 4, False, False, fn.TOS, Imm(0), CURSOR, hw, a64=False, lo=0)
-    b.binop("add", fn.TOS, fn.TOS, size, True)  # 64-bit: no wrap
+    b.binop(BinOp.ADD, fn.TOS, fn.TOS, size, True)  # 64-bit: no wrap
     b.move(new, fn.TOS, True)
     b.load(f, 4, False, False, fn.TOS, Imm(0), LIMIT, hw, a64=False, lo=0)
-    b.cmp_branch("gt_u", new, fn.TOS, slow, True)
+    b.cmp_branch(Cond.GT_U, new, fn.TOS, slow, True)
     b.store(f, 4, Imm(0), CURSOR, new, hw, a64=False, lo=0)
-    b.binop("sub", fn.TOS, new, size, True)
+    b.binop(BinOp.SUB, fn.TOS, new, size, True)
     b.store(f, 8, fn.TOS, 0, rtt, hw, a64=False, lo=0)  # {rtt, collector bits 0}
     fn.gccold.append((slow, retry, size, arg, pc, f.error, arg.k - fn.L + 1, h, fn.hi))
 
@@ -429,7 +430,7 @@ def catch(fn: Any, t: int, dst: int, s: Slot, miss: Any) -> int:
     b.load(f, 8, False, True, tos, tos, 8, hw, a64=False, lo=0)
     b.move(s, tos, True)
     b.ctx_load(tos, fn.m.layout.tag(t), False)
-    b.cmp_branch("ne", s, tos, miss, True)
+    b.cmp_branch(Cond.NE, s, tos, miss, True)
     k = dst
     for p, off in zip(params, offs, strict=True):
         b.ctx_load(tos, EXCEPTION, True)
@@ -450,18 +451,18 @@ def ref_test(fn: Any, pc: int, x: Any, ht: int, null: bool, fail: Any, h: int) -
     slots)."""
     b, f, mod, tos = fn.b, fn.f, fn.m.mod, fn.TOS
     hit = b.new_label()
-    b.cmp_branch("eq", x, Imm(0), hit if null else fail, True)
+    b.cmp_branch(Cond.EQ, x, Imm(0), hit if null else fail, True)
     kind = mod["tdefs"][ht][0][0] if ht >= 0 else None
     if ht in (T.ANY, T.EXTERN, T.FUNC, T.EXN):
         pass
     elif ht in (T.NONE, T.NOEXTERN, T.NOFUNC, T.NOEXN):
         b.jump(fail)
     elif ht == T.EQ:  # an i31 (x1) or an object (00), not a host value (10)
-        b.binop("and", tos, x, Imm(3), False)
-        b.cmp_branch("eq", tos, Imm(2), fail, False)
+        b.binop(BinOp.AND, tos, x, Imm(3), False)
+        b.cmp_branch(Cond.EQ, tos, Imm(2), fail, False)
     elif ht == T.I31:
-        b.binop("and", tos, x, Imm(1), False)
-        b.cmp_branch("eq", tos, Imm(0), fail, False)
+        b.binop(BinOp.AND, tos, x, Imm(1), False)
+        b.cmp_branch(Cond.EQ, tos, Imm(0), fail, False)
     elif kind == "func":  # the record's type id, then is_subtype if not final (S0013 5.6)
         subtype(fn, pc, h, x, ht, h, fail)
     else:
@@ -470,23 +471,23 @@ def ref_test(fn: Any, pc: int, x: Any, ht: int, null: bool, fail: Any, h: int) -
             rtt = scratch(fn, h, 0)
             b.ctx_load(tos, fn.m.layout.rtt(fn.m.rtts[ht]), False)
             b.move(rtt, tos, True)
-        b.binop("and", tos, x, Imm(3), False)
-        b.cmp_branch("ne", tos, Imm(0), fail, False)
+        b.binop(BinOp.AND, tos, x, Imm(3), False)
+        b.cmp_branch(Cond.NE, tos, Imm(0), fail, False)
         b.load(f, 4, False, False, tos, x, 0, hw, a64=False, lo=0)  # its record
         if rtt is None:  # struct or array
             b.load(f, 4, False, False, tos, tos, R_KIND, hw, a64=False, lo=0)
-            b.binop("and", tos, tos, Imm(0xFF), False)
+            b.binop(BinOp.AND, tos, tos, Imm(0xFF), False)
             want = KIND_STRUCT if ht == T.STRUCT else KIND_ARRAY
-            b.cmp_branch("ne", tos, Imm(want), fail, False)
+            b.cmp_branch(Cond.NE, tos, Imm(want), fail, False)
         elif mod["tdefs"][ht][2]:  # final: its record
-            b.cmp_branch("ne", tos, rtt, fail, False)
+            b.cmp_branch(Cond.NE, tos, rtt, fail, False)
         else:  # the display entry at the target's depth
             d, rec = depth(mod, ht), scratch(fn, h, 1)
             b.move(rec, tos, True)
             b.load(f, 4, False, False, tos, tos, R_DEPTH, hw, a64=False, lo=0)
-            b.cmp_branch("lt_u", tos, Imm(d), fail, False)
+            b.cmp_branch(Cond.LT_U, tos, Imm(d), fail, False)
             b.load(f, 4, False, False, tos, rec, R_DISPLAY + 4 * d, hw, a64=False, lo=0)
-            b.cmp_branch("ne", tos, rtt, fail, False)
+            b.cmp_branch(Cond.NE, tos, rtt, fail, False)
     b.bind(hit)
 
 
@@ -537,18 +538,18 @@ def op(fn: Any, ins: Any, pc: int) -> None:
     if o == 0xD3:  # ref.eq: a lazy compare of two zero-extended u32 words, as i32.eq
         y = fn.pop()
         x = fn.pop()
-        fn.push((core.CMP, ("eq", x, y, False)))
+        fn.push((core.CMP, (Cond.EQ, x, y, False)))
     elif o in (0xFB1A, 0xFB1B):  # any.convert_extern, extern.convert_any: the same word
         pass
     elif o == 0xFB1C:  # ref.i31: the low 31 bits, tagged
         (x,) = take(fn, 1)
-        b.binop("shl", fn.TOS, x, Imm(1), False)
-        b.binop("or", fn.TOS, fn.TOS, Imm(1), False)
+        b.binop(BinOp.SHL, fn.TOS, x, Imm(1), False)
+        b.binop(BinOp.OR, fn.TOS, fn.TOS, Imm(1), False)
         fn.push((core.TOS, None))
     elif o in (0xFB1D, 0xFB1E):  # i31.get_s, i31.get_u
         (x,) = take(fn, 1)
         b.null_check(fn.f, x, TrapCode.NULL_REFERENCE)
-        b.binop("shr_s" if o == 0xFB1D else "shr_u", fn.TOS, x, Imm(1), False)
+        b.binop(BinOp.SHR_S if o == 0xFB1D else BinOp.SHR_U, fn.TOS, x, Imm(1), False)
         fn.push((core.TOS, None))
     elif o in (0xFB00, 0xFB01):
         struct_new(fn, pc, ins[1], o == 0xFB01)
@@ -584,11 +585,11 @@ def _range(fn: Any, a: Any, i: Any, n: Any, log: int, h: int, k: int) -> Slot:
     b.null_check(fn.f, a, TrapCode.NULL_REFERENCE)
     b.load(fn.f, 4, False, False, tos, a, ARRAY_LEN, _mem(fn), a64=False, lo=0)
     b.move(s, tos, True)
-    b.binop("add", tos, i, n, True)
-    b.cmp_branch("gt_u", tos, s, trap(fn, TrapCode.ARRAY_OUT_OF_BOUNDS), True)
-    b.binop("shl", tos, i, Imm(log), False)
-    b.binop("add", tos, tos, a, False)
-    b.binop("add", tos, tos, Imm(ARRAY_DATA), False)
+    b.binop(BinOp.ADD, tos, i, n, True)
+    b.cmp_branch(Cond.GT_U, tos, s, trap(fn, TrapCode.ARRAY_OUT_OF_BOUNDS), True)
+    b.binop(BinOp.SHL, tos, i, Imm(log), False)
+    b.binop(BinOp.ADD, tos, tos, a, False)
+    b.binop(BinOp.ADD, tos, tos, Imm(ARRAY_DATA), False)
     b.move(s, tos, True)
     return s
 
@@ -623,9 +624,9 @@ def array(fn: Any, pc: int, ins: Any) -> None:
         a, i = ops[0], ops[1]
         b.null_check(f, a, TrapCode.NULL_REFERENCE)
         b.load(f, 4, False, False, tos, a, ARRAY_LEN, _mem(fn), a64=False, lo=0)
-        b.cmp_branch("ge_u", i, tos, trap(fn, TrapCode.ARRAY_OUT_OF_BOUNDS), False)
-        b.binop("shl", tos, i, Imm(log), False)  # the address in 32 bits: inside the reservation
-        b.binop("add", tos, tos, a, False)
+        b.cmp_branch(Cond.GE_U, i, tos, trap(fn, TrapCode.ARRAY_OUT_OF_BOUNDS), False)
+        b.binop(BinOp.SHL, tos, i, Imm(log), False)  # the address in 32 bits: in the reservation
+        b.binop(BinOp.ADD, tos, tos, a, False)
         if o == 0xFB0E:
             _set(fn, st, tos, ARRAY_DATA, v if v is not None else ops[2])
         else:
@@ -636,19 +637,19 @@ def array(fn: Any, pc: int, ins: Any) -> None:
     at = [Slot(fn.L + k) for k in range(h)]
     if o in (0xFB06, 0xFB07) and (o == 0xFB07 or es == 1):  # new_default, new of bytes: inline
         n, v = at[h - 1], (Imm(0) if o == 0xFB07 else at[h - 2])
-        b.cmp_branch("gt_u", n, Imm(limit(st)), trap(fn, TrapCode.ALLOCATION_TOO_LARGE), True)
+        b.cmp_branch(Cond.GT_U, n, Imm(limit(st)), trap(fn, TrapCode.ALLOCATION_TOO_LARGE), True)
         size = scratch(fn, h, 2)  # below ALLOC's argument: read again after the call (B1)
-        b.binop("shl", tos, n, Imm(log), True)
-        b.binop("add", tos, tos, Imm(ARRAY_DATA + 7), True)
-        b.binop("and", tos, tos, Imm(-8 & (1 << 64) - 1), True)
+        b.binop(BinOp.SHL, tos, n, Imm(log), True)
+        b.binop(BinOp.ADD, tos, tos, Imm(ARRAY_DATA + 7), True)
+        b.binop(BinOp.AND, tos, tos, Imm(-8 & (1 << 64) - 1), True)
         b.move(size, tos, True)
         alloc(fn, pc, fn.m.layout.rtt(fn.m.rtts[ins[1]]), size, h)
         obj, d = scratch(fn, h, 3), scratch(fn, h, 4)
         b.store(f, 4, tos, ARRAY_LEN, n, _mem(fn), a64=False, lo=0)
         b.move(obj, tos, True)
-        b.binop("add", tos, tos, Imm(ARRAY_DATA), False)
+        b.binop(BinOp.ADD, tos, tos, Imm(ARRAY_DATA), False)
         b.move(d, tos, True)
-        b.binop("shl", tos, n, Imm(log), True)
+        b.binop(BinOp.SHL, tos, n, Imm(log), True)
         b.move(size, tos, True)  # every element written, defaults included (S0013 Q2)
         b.memory_fill(f, d, v, size, _mem(fn), a64=False)
         b.move(tos, obj, True)
@@ -671,7 +672,7 @@ def array(fn: Any, pc: int, ins: Any) -> None:
     elif o == 0xFB11:  # array.copy: dst null, dst range, src null, src range, then memmove
         da, di, sa, si, n = at[h - 5 :]
         d, s_ = _range(fn, da, di, n, log, h, 0), _range(fn, sa, si, n, log, h, 1)
-        b.binop("shl", tos, n, Imm(log), True)
+        b.binop(BinOp.SHL, tos, n, Imm(log), True)
         nb = scratch(fn, h, 2)
         b.move(nb, tos, True)
         b.memory_copy(f, d, s_, nb, _mem(fn), _mem(fn), a64=(False, False))

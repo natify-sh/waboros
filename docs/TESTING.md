@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-11-24
+updated: 2026-11-30
 ---
 
 # Testing
@@ -181,6 +181,13 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   Win64 ones, `xmm6`–`xmm15` included, on the Windows cells of `platforms.yml`; AAPCS64
   `x19`–`x28` and `d8`–`d15`) behind a clobbering C entry and behind a compiled function whose
   pins fill the pool (its module's C entry saves only what its bodies do not keep).
+* **The LIR vocabulary** (S0019): `tests/jit/test_lir.py` checks `jit/common/lir.py` and its
+  consumers without compiling: the families are numbered from 0, and the core's opcode tables use
+  every member at wasm's opcodes (including the merged `SEXT32`/`ZEXT32`); every selector table of
+  the three backends (`jit-x86_64`, `jit-aarch64`, `jit-sljit`) holds its expected entries one by
+  one and covers its family exactly; `SWAP` and `NEGATE` are involutions with the right meaning,
+  and each backend's condition codes negate in its ISA's inverse pairs; `CONV` agrees with the
+  validator's types and the wasm names. Code identity itself is shown by the D35 lists.
 * **The GC switches** (both JITs, S0013 step 5.3, D61; read when a store's heap is created, so a
   test sets them with `monkeypatch.setenv` before instantiating): `WABOROS_JIT_GC_STRESS=1` makes
   every allocation that may collect (in wasm code and the array services; never instantiation)

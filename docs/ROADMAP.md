@@ -2,7 +2,7 @@
 title: Roadmap
 kind: reference
 status: current
-updated: 2026-11-25
+updated: 2026-11-30
 ---
 
 # Roadmap
@@ -337,7 +337,10 @@ as its own step (D40, done 2026-11-02) -> guard pages (D29; done 2026-11-03) -> 
   2026-11-25: a planned step right before the micro-compiler's spec (c), checked by identical
   `jit_dump` lists): the operation names that are strings today in several places become one enumerated list, defined once,
   together with fixing the artifact format in this phase; in C (D60) they become enums anyway, so
-  one list is ported instead of several naming schemes.
+  one list is ported instead of several naming schemes. *[S0019](specs/S0019-lir-vocabulary.md),
+  step 1 done 2026-11-30: `jit/common/lir.py`, every consumer on it, code identical on the three
+  JITs in both bounds modes; left: the review, and Q4 (`jit-sljit` onto `lower.py`) as its own
+  step.*
 * The contract of ARTIFACT.md (format v1, context ABI v1, baseline-ISA sequences, CPU feature
   detection) is **fixed here**, after two architectures have shaped it, together with artifact
   serialization; the C reference loader runs in CI and the runtime services are specified (D36). The

@@ -2,7 +2,7 @@
 title: Decisions
 kind: log
 status: current
-updated: 2026-11-25
+updated: 2026-11-30
 ---
 
 # Decisions
@@ -582,6 +582,20 @@ offset. The core only stores it, passes it back (`rewind`) and hands it to the b
 to a code offset in `finish`. The two Python backends return the offset itself; `jit-sljit` returns
 a mark that `finish` resolves after sljit has generated the code, as the C core will. Code
 byte-identical on every JIT.
+
+Amended (S0019 step 1, 2026-11-30; maintainer's answers Q1-Q8): every operation selector is a
+member of a family of `jit/common/lir.py`, the one LIR vocabulary, instead of a string: `Cond`
+(`cmp_set`, `cmp_branch`, `select_cmp`, and the low layer's `ll_jcmp`, `ll_jcmp_imm`), `FCond`
+(`fcmp_set`), `BinOp`, `DivOp` (`divrem`, split from the binop names), `UnOp` (`extend32_s` and
+`extend_i32_s` are one member, `SEXT32`, and `wrap` and `extend_i32_u` are `ZEXT32`; `unop` still
+receives `wide`), `FBinOp`, `FUnOp`, `Conv` (`convert`, with the attributes `CONV[c]` = destination
+type, source type, signed, saturating) and `WideOp`. Each family is an `IntEnum` numbered from 0 in
+wasm opcode order; `SWAP` and `NEGATE` moved there from `backend.py`, and the v128 globals'
+`simd` selectors are the named constants `V128_GLOBAL_GET`, `V128_GLOBAL_SET` (0x23, 0x24). SIMD
+keeps the wasm opcode. No method, operand kind or other signature changed. In the three backends
+(`jit-x86_64`, `jit-aarch64`, `jit-sljit`) in the same step: the code is byte-identical on all three
+in both bounds modes (the six `jit_dump` lists), and the `.wbo` files of `artifact_dump` differ only
+in the development compiler string.
 
 ### D40. The project is renamed `waboros` (from `w2py`)
 Status: accepted (maintainer, 2026-11-01) · Date: 2026-11-01 · Supersedes: — · Evidence: the name `waboros` is free on PyPI (`https://pypi.org/pypi/waboros/json` -> 404 on 2026-11-01)

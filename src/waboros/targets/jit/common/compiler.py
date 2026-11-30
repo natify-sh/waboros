@@ -29,7 +29,7 @@ from typing import Any
 from waboros.frontend.validate import _root  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]
 from waboros.targets.base import TrapCode, Unsupported, ValidModule
 from waboros.targets.jit.common import gc, liveness, simd
-from waboros.targets.jit.common.backend import NEGATE, AddK, Backend, Imm, Operand, Reg, Slot
+from waboros.targets.jit.common.backend import AddK, Backend, Imm, Operand, Reg, Slot
 from waboros.targets.jit.common.context import (
     DATA_DROP,
     ELEM_DROP,
@@ -42,8 +42,23 @@ from waboros.targets.jit.common.context import (
     TABLE_INIT,
     Layout,
 )
+from waboros.targets.jit.common.lir import (  # also the wasm value types
+    F32,
+    F64,
+    I32,
+    I64,
+    NEGATE,
+    BinOp,
+    Cond,
+    Conv,
+    DivOp,
+    FBinOp,
+    FCond,
+    FUnOp,
+    UnOp,
+    WideOp,
+)
 
-I32, I64, F32, F64 = 0x7F, 0x7E, 0x7D, 0x7C
 NUM = (I32, I64, F32, F64)
 WIDE = (I64, F64)
 NARROW = (I32, F32)  # everything else (i64, f64, references) is a 64-bit value
@@ -52,17 +67,19 @@ CONST, LOCAL, TOS, SLOT, CMP, ADDK = range(6)
 SLOTE = (SLOT, None)
 Entry = tuple[int, Any]
 
-_BIN = "add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u rotl rotr".split()
-_CMP = "eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u".split()
-BINOPS = {**{0x6A + i: (n, False) for i, n in enumerate(_BIN)},
-          **{0x7C + i: (n, True) for i, n in enumerate(_BIN)}}  # fmt: skip
-CMPS = {**{0x46 + i: (n, False) for i, n in enumerate(_CMP)},
-        **{0x51 + i: (n, True) for i, n in enumerate(_CMP)}}  # fmt: skip
-UNOPS = {0x67: ("clz", False), 0x68: ("ctz", False), 0x69: ("popcnt", False),
-         0x79: ("clz", True), 0x7A: ("ctz", True), 0x7B: ("popcnt", True), 0xA7: ("wrap", False),
-         0xAC: ("extend_i32_s", True), 0xAD: ("extend_i32_u", True), 0xC0: ("extend8_s", False),
-         0xC1: ("extend16_s", False), 0xC2: ("extend8_s", True), 0xC3: ("extend16_s", True),
-         0xC4: ("extend32_s", True)}  # fmt: skip
+# the operation selectors are lir.py's (S0019); i32.add..rotr is add sub mul, the divisions, and..
+_ARITH = (*tuple(BinOp)[:3], *DivOp, *tuple(BinOp)[3:])
+BINOPS = {b + i: (o, w) for b, w in ((0x6A, False), (0x7C, True))
+          for i, o in enumerate(_ARITH) if isinstance(o, BinOp)}  # fmt: skip
+DIVOPS = {b + i: (o, w) for b, w in ((0x6A, False), (0x7C, True))
+          for i, o in enumerate(_ARITH) if isinstance(o, DivOp)}  # fmt: skip
+CMPS = {**{0x46 + c: (c, False) for c in Cond}, **{0x51 + c: (c, True) for c in Cond}}
+_U = UnOp
+UNOPS = {0x67: (_U.CLZ, False), 0x68: (_U.CTZ, False), 0x69: (_U.POPCNT, False),
+         0x79: (_U.CLZ, True), 0x7A: (_U.CTZ, True), 0x7B: (_U.POPCNT, True),
+         0xA7: (_U.ZEXT32, False), 0xAC: (_U.SEXT32, True), 0xAD: (_U.ZEXT32, True),
+         0xC0: (_U.EXTEND8_S, False), 0xC1: (_U.EXTEND16_S, False), 0xC2: (_U.EXTEND8_S, True),
+         0xC3: (_U.EXTEND16_S, True), 0xC4: (_U.SEXT32, True)}  # fmt: skip
 LOADS = {0x28: (4, False, False), 0x29: (8, False, True), 0x2A: (4, False, False),
          0x2B: (8, False, True), 0x2C: (1, True, False), 0x2D: (1, False, False),
          0x2E: (2, True, False), 0x2F: (2, False, False), 0x30: (1, True, True),
@@ -72,22 +89,12 @@ STORES = {0x36: 4, 0x37: 8, 0x38: 4, 0x39: 8, 0x3A: 1, 0x3B: 2, 0x3C: 1, 0x3D: 2
 REINTERPRET = (0xBC, 0xBD, 0xBE, 0xBF)  # bit patterns: nothing to do
 # Floats are bit patterns in the same entries as integers (slots, tos, constants); the backend
 # computes each float operation whole (D25: natively), with its own scratch registers.
-_FCMP, _FUN = "eq ne lt gt le ge".split(), "abs neg ceil floor trunc nearest sqrt".split()
-_FBIN = "add sub mul div min max copysign".split()
-FCMPS = {**{0x5B + i: (n, False) for i, n in enumerate(_FCMP)},
-         **{0x61 + i: (n, True) for i, n in enumerate(_FCMP)}}  # fmt: skip
-FUNOPS = {**{0x8B + i: (n, False) for i, n in enumerate(_FUN)},
-          **{0x99 + i: (n, True) for i, n in enumerate(_FUN)}}  # fmt: skip
-FBINOPS = {**{0x92 + i: (n, False) for i, n in enumerate(_FBIN)},
-           **{0xA0 + i: (n, True) for i, n in enumerate(_FBIN)}}  # fmt: skip
-_TRUNCS = [(r, f, s) for r in ("i32", "i64") for f in ("f32", "f64") for s in "su"]
-_CONVS = [(r, f, s) for f in ("f32", "f64") for r in ("i32", "i64") for s in "su"]
-CONVERTS = {
-    **{0xA8 + i + 2 * (r == "i64"): f"{r}.trunc_{f}_{s}" for i, (r, f, s) in enumerate(_TRUNCS)},
-    **{0xFC00 + i: f"{r}.trunc_sat_{f}_{s}" for i, (r, f, s) in enumerate(_TRUNCS)},
-    **{0xB2 + i + (f == "f64"): f"{f}.convert_{r}_{s}" for i, (r, f, s) in enumerate(_CONVS)},
-    0xB6: "f32.demote_f64", 0xBB: "f64.promote_f32",
-}  # fmt: skip
+FCMPS = {**{0x5B + c: (c, False) for c in FCond}, **{0x61 + c: (c, True) for c in FCond}}
+FUNOPS = {**{0x8B + o: (o, False) for o in FUnOp}, **{0x99 + o: (o, True) for o in FUnOp}}
+FBINOPS = {**{0x92 + o: (o, False) for o in FBinOp}, **{0xA0 + o: (o, True) for o in FBinOp}}
+# lir.Conv is in opcode order: 0xA8-0xBB without the integer ones (0xAC, 0xAD), then 0xFC00-07
+CONVERTS = dict(zip((*range(0xA8, 0xAC), *range(0xAE, 0xBC), *range(0xFC00, 0xFC08)), Conv,
+                    strict=True))  # fmt: skip
 CONTROL = (
     0x00,
     0x01,
@@ -112,12 +119,12 @@ CONTROL = (
     0xD6,
 )  # tail calls, typed function references
 # wide arithmetic (S0008): name and operand count; in a backend's `supported` with its `wide`
-WIDEOPS = {0xFC13: ("add128", 4), 0xFC14: ("sub128", 4), 0xFC15: ("mul_wide_s", 2),
-           0xFC16: ("mul_wide_u", 2)}  # fmt: skip
+WIDEOPS = {0xFC13: (WideOp.ADD128, 4), 0xFC14: (WideOp.SUB128, 4),
+           0xFC15: (WideOp.MUL_WIDE_S, 2), 0xFC16: (WideOp.MUL_WIDE_U, 2)}  # fmt: skip
 TABLES = (0x11, 0x25, 0x26, 0xD0, 0xD1, 0xD2, *range(0xFC08, 0xFC12))  # incl. bulk memory
 SUPPORTED = frozenset(
-    (*CONTROL, *range(0x20, 0x25), *range(0x41, 0x46), 0x50, *BINOPS, *CMPS, *UNOPS, *LOADS,
-     *STORES, *REINTERPRET, *FCMPS, *FUNOPS, *FBINOPS, *CONVERTS, 0x3F, 0x40, *TABLES)
+    (*CONTROL, *range(0x20, 0x25), *range(0x41, 0x46), 0x50, *BINOPS, *DIVOPS, *CMPS, *UNOPS,
+     *LOADS, *STORES, *REINTERPRET, *FCMPS, *FUNOPS, *FBINOPS, *CONVERTS, 0x3F, 0x40, *TABLES)
 )  # fmt: skip
 EXN = frozenset((0x08, 0x0A, 0x1F))  # throw, throw_ref, try_table (S0012): a backend's own set
 # abstract heap types a reference may have here: func, extern and their bottom types nofunc,
@@ -484,13 +491,13 @@ class _Func:
         self.b.move(dst, x, False)
         return dst
 
-    def pop_cond(self) -> tuple[str, Operand, Operand, bool]:
+    def pop_cond(self) -> tuple[Cond, Operand, Operand, bool]:
         if self.st[-1][0] == CMP:
             c = self.st.pop()[1]
             if self.TOS in (c[1], c[2]):
                 self.tos_taken = True
             return c
-        return ("ne", self.pop(), Imm(0), False)
+        return (Cond.NE, self.pop(), Imm(0), False)
 
     def flush(self) -> None:
         """Everything into its slot: before calls, branches and control-flow merges."""
@@ -745,7 +752,7 @@ class _Func:
             self.st.pop()
         c = self.ctl[-1 - depth]
         c.used = True
-        cond = "eq" if on_null else "ne"
+        cond = Cond.EQ if on_null else Cond.NE
         if not self.needs_moves(c):
             b.cmp_branch(cond, ref, Imm(0), c.label, True)
         else:
@@ -883,10 +890,14 @@ class _Func:
                 y = pop()
                 x = pop()
                 self.need_tos()
-                if name in ("div_s", "div_u", "rem_s", "rem_u"):
-                    b.divrem(f, name, tos, x, y, w)
-                else:
-                    b.binop(name, tos, x, y, w)
+                b.binop(name, tos, x, y, w)
+                push((TOS, None))
+            elif op in DIVOPS:
+                dop, w = DIVOPS[op]
+                y = pop()
+                x = pop()
+                self.need_tos()
+                b.divrem(f, dop, tos, x, y, w)
                 push((TOS, None))
             elif op == 0x41 or op == 0x42:
                 push((CONST, ins[1]))
@@ -917,7 +928,7 @@ class _Func:
                     cond, x, y, w = self.st[-1][1]
                     self.st[-1] = (CMP, (NEGATE[cond], x, y, w))
                 else:
-                    push((CMP, ("eq", pop(), Imm(0), op == 0x50)))
+                    push((CMP, (Cond.EQ, pop(), Imm(0), op == 0x50)))
             elif op in UNOPS:
                 name, w = UNOPS[op]
                 x = pop()
@@ -1024,7 +1035,7 @@ class _Func:
             elif op == 0xD0:
                 push((CONST, 0))
             elif op == 0xD1:
-                push((CMP, ("eq", pop(), Imm(0), True)))
+                push((CMP, (Cond.EQ, pop(), Imm(0), True)))
             elif op == 0xD2:
                 self.need_tos()
                 b.ctx_addr(tos, self.m.layout.record(self.m.records[ins[1]]))
