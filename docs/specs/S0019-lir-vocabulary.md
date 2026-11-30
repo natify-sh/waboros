@@ -2,11 +2,11 @@
 title: One LIR vocabulary - the operation names of D39 as one enumerated list
 kind: spec
 id: S0019
-status: draft
+status: approved
 superseded_by:
 related: [D17, D26, D39, D41, D53, D60, D68, S0004, S0011, S0016]
 owner: maintainer
-updated: 2026-11-27
+updated: 2026-11-30
 ---
 
 # S0019 One LIR vocabulary: the operation names of D39 as one enumerated list
@@ -357,3 +357,5 @@ it before the C core.
 * 2026-11-27: created (draft): inventory, sljit mapping, flags, proposal.
 * 2026-11-29: Q1-Q8 answered by the maintainer (the answers under "Open questions"); D39 clarified
   for Q8 (opaque positions).
+* 2026-11-30: approved by the maintainer. Step 1 goes to the `jit-engineer` (it touches both D39
+  backends and `jit-sljit`), with a `reviewer` after.
