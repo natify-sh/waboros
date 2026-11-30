@@ -2,7 +2,7 @@
 title: Architecture
 kind: reference
 status: current
-updated: 2026-11-24
+updated: 2026-11-30
 ---
 
 # Architecture
@@ -131,6 +131,9 @@ register was measured and dropped, BENCHMARKS.md). A new entry kind is added onl
 towards trees is a recorded decision, not an accident. Stack resolution exists twice today: `pyc`'s tree
 builder (`targets/pyc/codegen.py`) and the JIT core's lazy stack. A real HIR, if a measurement ever
 calls for one, replaces both rather than becoming a third.
+
+The LIR's vocabulary, the operation selectors its methods take (`Cond`, `BinOp`, `Conv`, ...), is
+one list of enumerated families, `jit/common/lir.py` (S0019).
 
 Per architecture only the implementation of that interface (instruction selection) and the encoder
 remain; an allocator over a materialised LIR is added only if a measurement shows it pays (D26). With copy-and-patch

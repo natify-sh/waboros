@@ -18,6 +18,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
+from waboros.targets.jit.common.lir import (
+    BinOp,
+    Cond,
+    Conv,
+    DivOp,
+    FBinOp,
+    FCond,
+    FUnOp,
+    UnOp,
+    WideOp,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Imm:
@@ -43,13 +55,8 @@ class AddK:  # the i32 value (register `id` + k) mod 2**32 (S0007 K)
 Operand = Imm | Reg | Slot
 Dst = Reg | Slot
 
-# binop: add sub mul and or xor shl shr_s shr_u rotl rotr; divrem: div_s div_u rem_s rem_u;
-# unop: clz ctz popcnt extend8_s extend16_s extend32_s extend_i32_s extend_i32_u wrap
-# cond: eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
-SWAP = {"eq": "eq", "ne": "ne", "lt_s": "gt_s", "lt_u": "gt_u", "gt_s": "lt_s", "gt_u": "lt_u",
-        "le_s": "ge_s", "le_u": "ge_u", "ge_s": "le_s", "ge_u": "le_u"}  # fmt: skip
-NEGATE = {"eq": "ne", "ne": "eq", "lt_s": "ge_s", "lt_u": "ge_u", "gt_s": "le_s", "gt_u": "le_u",
-          "le_s": "gt_s", "le_u": "gt_u", "ge_s": "lt_s", "ge_u": "lt_u"}  # fmt: skip
+# The operation selectors (binop's BinOp, the conditions' Cond, ...) are the families of lir.py
+# (S0019); SWAP and NEGATE live there too.
 
 L = TypeVar("L")  # the backend's label type
 F = TypeVar("F")  # the backend's per-function frame
@@ -83,25 +90,23 @@ class Backend(Protocol[L, F]):
 
     # data
     def move(self, dst: Dst, src: Operand | AddK, wide: bool) -> None: ...
-    def binop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
-    def divrem(self, f: F, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
-    def unop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None: ...
-    def cmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
-    def cmp_branch(self, cond: str, x: Operand, y: Operand, label: L, wide: bool) -> None: ...
+    def binop(self, op: BinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
+    def divrem(self, f: F, op: DivOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
+    def unop(self, op: UnOp, dst: Reg, x: Operand, wide: bool) -> None: ...
+    def cmp_set(self, cond: Cond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
+    def cmp_branch(self, cond: Cond, x: Operand, y: Operand, label: L, wide: bool) -> None: ...
     def select_cmp(
-        self, cond: str, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
+        self, cond: Cond, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
         wv: bool,
     ) -> None: ...  # dst = t if (x cond y) else e  # fmt: skip
     def jump_table(self, index: Operand, labels: Sequence[L], default: L) -> None: ...
 
     # floats: operands and results are bit patterns (f32 zero-extended), as everywhere else.
-    # fbinop: add sub mul div min max copysign; funop: abs neg ceil floor trunc nearest sqrt;
-    # fcmp_set: eq ne lt gt le ge (dst = 0/1); convert: a wasm conversion by its name
-    # ("i32.trunc_f64_s", "i64.trunc_sat_f32_u", "f32.convert_i64_u", "f64.promote_f32", ...)
-    def fbinop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
-    def funop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None: ...
-    def fcmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
-    def convert(self, f: F, op: str, dst: Reg, x: Operand) -> None: ...
+    # fcmp_set: dst = 0/1; convert: a wasm conversion (lir.Conv, its attributes in lir.CONV)
+    def fbinop(self, op: FBinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
+    def funop(self, op: FUnOp, dst: Reg, x: Operand, wide: bool) -> None: ...
+    def fcmp_set(self, cond: FCond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None: ...
+    def convert(self, f: F, op: Conv, dst: Reg, x: Operand) -> None: ...
 
     # memories (`mem`: the memory's `base` word, `size_bytes` follows; explicit bounds checks)
     # and context words (globals). D39 amendment B (S0009): `a64` (required, no default) says
@@ -127,14 +132,15 @@ class Backend(Protocol[L, F]):
     # address `rec` (non-null); writes only dst
     def func_type(self, dst: Reg, rec: Operand) -> None: ...
 
-    # SIMD (S0005, the D39 amendment): `op` = 0xFD000 + sub-opcode, or 0x23/0x24 for a v128
-    # global (`imm` = (word, indirect)); `args` in wasm order. A v128 operand or result is
-    # `Slot(k)` (slots k, k+1, low half first); scalars as everywhere else; `dst` None for an
-    # operator without a result. Reads every operand before writing `dst`; checks bounds as `load`
-    # and `store`; preserves pool, frame, context, memory-0 registers and `tos` (unless `dst`);
-    # leaves no flags and no vector register live; may use the 4 slots from 6 above the base of
-    # its operands. `imm`: lane, `(offset, memory word[, lane])`, the shuffle lanes as one int.
-    # `a64`, `lo` as for `load`; False and 0 for an operator that does not address memory.
+    # SIMD (S0005, the D39 amendment): `op` = 0xFD000 + sub-opcode, or lir.V128_GLOBAL_GET /
+    # V128_GLOBAL_SET for a v128 global (`imm` = (word, indirect)); `args` in wasm order. A v128
+    # operand or result is `Slot(k)` (slots k, k+1, low half first); scalars as everywhere else;
+    # `dst` None for an operator without a result. Reads every operand before writing `dst`;
+    # checks bounds as `load` and `store`; preserves pool, frame, context, memory-0 registers and
+    # `tos` (unless `dst`); leaves no flags and no vector register live; may use the 4 slots from 6
+    # above the base of its operands. `imm`: lane, `(offset, memory word[, lane])`, the shuffle
+    # lanes as one int. `a64`, `lo` as for `load`; False and 0 for an operator that does not
+    # address memory.
     def simd(
         self, f: F, op: int, dst: Dst | None, args: tuple[Operand, ...], imm: tuple[int, ...], *,
         a64: bool, lo: int,
@@ -144,13 +150,13 @@ class Backend(Protocol[L, F]):
     # register or `tos` changed, no vector register left live
     def move_v128(self, dst: Slot, src: Slot | Imm) -> None: ...
 
-    # wide arithmetic (S0008, a D39 addition only 0xFC13-0xFC16 reach): `op` add128 | sub128
-    # (args a_lo, a_hi, b_lo, b_hi) | mul_wide_s | mul_wide_u (args x, y), wasm order, i64 operands;
+    # wide arithmetic (S0008, a D39 addition only 0xFC13-0xFC16 reach): `op` ADD128 | SUB128
+    # (args a_lo, a_hi, b_lo, b_hi) | MUL_WIDE_S | MUL_WIDE_U (args x, y), wasm order, i64 operands;
     # the low 64 bits into `dst`, the high into `Slot(dst.k + 1)`. `dst.k` is the first operand's
     # stack slot, so an operand slot may be overwritten, each only after it is read. May write
     # `tos` (the core spills it first); preserves pool, frame, context and memory-0 registers;
     # leaves no flags live; cannot trap.
-    def wide(self, op: str, dst: Slot, args: tuple[Operand, ...]) -> None: ...
+    def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None: ...
 
     # tables (`word`: the table's `base` word; `size` follows) and bulk memory: bounds checked
     # before anything is written; operands are i32 (i64 by `a64`) but table values (64-bit

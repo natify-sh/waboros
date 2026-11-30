@@ -47,6 +47,7 @@ from waboros.targets.base import TrapCode, Unsupported
 from waboros.targets.jit.aarch64 import encoder as _enc_a64
 from waboros.targets.jit.aarch64 import simd as _simd_a64
 from waboros.targets.jit.common import gc as _gc
+from waboros.targets.jit.common import lir
 from waboros.targets.jit.common.backend import AddK, Dst, Imm, Operand, Reg, Slot
 from waboros.targets.jit.common.compiler import EXN, SUPPORTED, WIDEOPS
 from waboros.targets.jit.common.context import (
@@ -64,6 +65,18 @@ from waboros.targets.jit.common.context import (
     Layout,
 )
 from waboros.targets.jit.common.guard import GUARD
+from waboros.targets.jit.common.lir import (
+    CONV,
+    BinOp,
+    Cond,
+    Conv,
+    DivOp,
+    FBinOp,
+    FCond,
+    FUnOp,
+    UnOp,
+    WideOp,
+)
 from waboros.targets.jit.x86_64 import encoder as _enc
 from waboros.targets.jit.x86_64 import simd as _simd
 
@@ -217,15 +230,17 @@ def s32(v: int) -> int:
     return v - (1 << 32) if v >> 31 else v
 
 
-COND = {"eq": "EQUAL", "ne": "NOT_EQUAL", "lt_s": "SIG_LESS", "lt_u": "LESS",
-        "gt_s": "SIG_GREATER", "gt_u": "GREATER", "le_s": "SIG_LESS_EQUAL",
-        "le_u": "LESS_EQUAL", "ge_s": "SIG_GREATER_EQUAL", "ge_u": "GREATER_EQUAL"}  # fmt: skip
-FCOND = {"eq": "ORDERED_EQUAL", "ne": "UNORDERED_OR_NOT_EQUAL", "lt": "ORDERED_LESS",
-         "gt": "ORDERED_GREATER", "le": "ORDERED_LESS_EQUAL",
-         "ge": "ORDERED_GREATER_EQUAL"}  # fmt: skip
-BIN = {"add": "ADD", "sub": "SUB", "mul": "MUL", "and": "AND", "or": "OR", "xor": "XOR",
-       "shl": "MSHL", "shr_s": "MASHR", "shr_u": "MLSHR", "rotl": "ROTL",
-       "rotr": "ROTR"}  # fmt: skip
+# the LIR selectors (lir.py, S0019) onto sljit's names, each tuple indexed by its family
+COND = ("EQUAL", "NOT_EQUAL", "SIG_LESS", "LESS", "SIG_GREATER", "GREATER", "SIG_LESS_EQUAL",
+        "LESS_EQUAL", "SIG_GREATER_EQUAL", "GREATER_EQUAL")  # fmt: skip
+FCOND = ("ORDERED_EQUAL", "UNORDERED_OR_NOT_EQUAL", "ORDERED_LESS", "ORDERED_GREATER",
+         "ORDERED_LESS_EQUAL", "ORDERED_GREATER_EQUAL")  # fmt: skip
+BIN = ("ADD", "SUB", "MUL", "AND", "OR", "XOR", "MSHL", "MASHR", "MLSHR", "ROTL", "ROTR")
+FOP = {FBinOp.ADD: "ADD_F64", FBinOp.SUB: "SUB_F64", FBinOp.MUL: "MUL_F64",
+       FBinOp.DIV: "DIV_F64"}  # fmt: skip
+DIV_SIGNED = frozenset((DivOp.DIV_S, DivOp.REM_S))
+DIV_REM = frozenset((DivOp.REM_S, DivOp.REM_U))
+SIGNED = frozenset((Cond.LT_S, Cond.GT_S, Cond.LE_S, Cond.GE_S))
 
 
 def setflag(cond: int) -> int:
@@ -233,14 +248,13 @@ def setflag(cond: int) -> int:
     return g("SET_Z") if cond in (g("EQUAL"), g("NOT_EQUAL")) else (cond & ~1) << 10
 
 
-def _holds(cond: str, a: int, b: int, wide: bool) -> bool:
+def _holds(cond: Cond, a: int, b: int, wide: bool) -> bool:
     bits = 64 if wide else 32
     m = (1 << bits) - 1
     a, b = a & m, b & m
-    if cond.endswith("_s"):
+    if cond in SIGNED:
         a, b = a - ((a >> (bits - 1)) << bits), b - ((b >> (bits - 1)) << bits)
-    op = cond.split("_")[0]
-    return {"eq": a == b, "ne": a != b, "lt": a < b, "gt": a > b, "le": a <= b, "ge": a >= b}[op]
+    return (a == b, a != b, a < b, a < b, a > b, a > b, a <= b, a <= b, a >= b, a >= b)[cond]
 
 
 class Label:
@@ -524,15 +538,15 @@ class Backend(Emitter):
             self.op1(g("MOV"), (R1, 0), _o(src, True))
             self.op1(g("MOV"), _o(dst, True), (R1, 0))
 
-    def binop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def binop(self, op: BinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         if isinstance(x, Imm) and isinstance(y, Imm):
             self.move(Reg(R1), x, wide)
             x = Reg(R1)
         self.op2(_w(BIN[op], wide), (dst.id, 0), _o(x, wide), _o(y, wide))
 
-    def divrem(self, f: Frame, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def divrem(self, f: Frame, op: DivOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         mask = M64 if wide else M32
-        signed, rem = op.endswith("_s"), op.startswith("rem")
+        signed, rem = op in DIV_SIGNED, op in DIV_REM
         known = y.value & mask if isinstance(y, Imm) else None
         self.move(Reg(R2), y, wide)
         if not known:
@@ -567,24 +581,24 @@ class Backend(Emitter):
         elif dst.id != res:
             self.op1(g("MOV"), (dst.id, 0), (res, 0))
 
-    def unop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def unop(self, op: UnOp, dst: Reg, x: Operand, wide: bool) -> None:
         if isinstance(x, Imm):
             self.move(Reg(R1), x, True)
             x = Reg(R1)
         d, src = (dst.id, 0), _o(x, wide)
-        if op in ("clz", "ctz"):
-            self.op1(_w(op.upper(), wide), d, src)
-        elif op == "popcnt":
+        if op == UnOp.CLZ or op == UnOp.CTZ:
+            self.op1(_w("CLZ" if op == UnOp.CLZ else "CTZ", wide), d, src)
+        elif op == UnOp.POPCNT:
             self._popcnt(dst.id, x, wide)
-        elif op in ("extend8_s", "extend16_s"):
-            n = "S8" if op == "extend8_s" else "S16"
+        elif op == UnOp.EXTEND8_S or op == UnOp.EXTEND16_S:
+            n = "S8" if op == UnOp.EXTEND8_S else "S16"
             self.op1(g(f"MOV_{n}" if wide else f"MOV32_{n}"), d, src)
             if not wide:  # sljit's 32-bit sign extension may fill the upper half
                 self.op1(g("MOV_U32"), d, d)
-        elif op in ("extend32_s", "extend_i32_s"):
+        elif op == UnOp.SEXT32:
             self.op1(g("MOV_S32"), d, src)
         else:
-            assert op in ("extend_i32_u", "wrap"), op
+            assert op == UnOp.ZEXT32, op
             self.op1(g("MOV_U32"), d, src)
 
     def _popcnt(self, d: int, x: Operand, w: bool) -> None:
@@ -607,7 +621,7 @@ class Backend(Emitter):
         self.op2(MUL, (R2, 0), (R2, 0), imm(k[3]))
         self.op2(SHR, (d, 0), (R2, 0), (IMM, (64 if w else 32) - 8))
 
-    def _flags(self, cond: str, x: Operand, y: Operand, wide: bool) -> int:
+    def _flags(self, cond: Cond, x: Operand, y: Operand, wide: bool) -> int:
         """Compare (flags only); the sljit condition to test."""
         if isinstance(x, Imm) and isinstance(y, Imm):
             self.move(Reg(R1), x, wide)
@@ -616,18 +630,18 @@ class Backend(Emitter):
         lib.sljit_emit_op2u(self.c, _w("SUB", wide) | setflag(t), *_o(x, wide), *_o(y, wide))
         return t
 
-    def cmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def cmp_set(self, cond: Cond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         t = self._flags(cond, x, y, wide)
         lib.sljit_emit_op_flags(self.c, g("MOV"), dst.id, 0, t)
 
-    def cmp_branch(self, cond: str, x: Operand, y: Operand, label: Label, wide: bool) -> None:
+    def cmp_branch(self, cond: Cond, x: Operand, y: Operand, label: Label, wide: bool) -> None:
         if isinstance(x, Imm) and isinstance(y, Imm):
             self.move(Reg(R1), x, wide)
             x = Reg(R1)
         self.cmpj(_w(COND[cond], wide), _o(x, wide), _o(y, wide), label)
 
     def select_cmp(
-        self, cond: str, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
+        self, cond: Cond, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
         wv: bool,
     ) -> None:  # fmt: skip
         """dst = t if (x cond y) else e. Both values are zero-extended, so a word-sized select."""
@@ -679,11 +693,11 @@ class Backend(Emitter):
     def _fst(self, d: int, fr: int, w: bool) -> None:
         lib.sljit_emit_fcopy(self.c, g("COPY_FROM_F64") | (0 if w else B32), fr, d)
 
-    def fbinop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
-        if op in ("min", "max"):
+    def fbinop(self, op: FBinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+        if op == FBinOp.MIN or op == FBinOp.MAX:
             self._fminmax(op, dst.id, x, y, wide)
             return
-        if op == "copysign":
+        if op == FBinOp.COPYSIGN:
             sign = 1 << (63 if wide else 31)
             m = (lambda v: (IMM, s64(v))) if wide else (lambda v: (IMM, s32(v)))  # noqa: E731
             self.move(Reg(R2), y, wide)
@@ -692,22 +706,22 @@ class Backend(Emitter):
             self.op2(_w("AND", wide), (R1, 0), (R1, 0), m(~sign))
             self.op2(_w("OR", wide), (dst.id, 0), (R1, 0), (R2, 0))
             return
-        f = {"add": "ADD_F64", "sub": "SUB_F64", "mul": "MUL_F64", "div": "DIV_F64"}[op]
+        f = FOP[op]
         self._fld(FR0, x, wide)
         self._fld(FR1, y, wide)
         lib.sljit_emit_fop2(self.c, g(f) | (0 if wide else B32), FR0, 0, FR0, 0, FR1, 0)
         self._fst(dst.id, FR0, wide)
 
-    def funop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def funop(self, op: FUnOp, dst: Reg, x: Operand, wide: bool) -> None:
         sign = 1 << (63 if wide else 31)
-        if op in ("abs", "neg"):  # bit operations, exactly wasm's
+        if op == FUnOp.ABS or op == FUnOp.NEG:  # bit operations, exactly wasm's
             self.move(Reg(R1), x, wide)
-            v = ~sign if op == "abs" else sign
-            self.op2(_w("AND" if op == "abs" else "XOR", wide), (dst.id, 0), (R1, 0),
+            v = ~sign if op == FUnOp.ABS else sign
+            self.op2(_w("AND" if op == FUnOp.ABS else "XOR", wide), (dst.id, 0), (R1, 0),
                      (IMM, s64(v) if wide else s32(v)))  # fmt: skip
             return
         self._fld(FR0, x, wide)
-        if op == "sqrt":  # sljit has no square root: one instruction per ISA, as custom bytes
+        if op == FUnOp.SQRT:  # sljit has no square root: one instruction per ISA, as custom bytes
             fr = lib.sljit_get_register_index(1, FR0)  # SLJIT_FLOAT_REGISTER
             if A64:
                 b = _enc_a64.Asm()
@@ -721,7 +735,7 @@ class Backend(Emitter):
             return
         self._round(op, dst.id, wide)
 
-    def _round(self, op: str, d: int, w: bool) -> None:
+    def _round(self, op: FUnOp, d: int, w: bool) -> None:
         """ceil/floor/trunc/nearest of FR0 on sljit's API, the hand-written x86-64 backend's SSE2
         sequence (D24) on every ISA: |x| >= 2**52 (2**23 for f32), inf and NaN are integral
         already: x + 0.0 (quiets a NaN). Otherwise trunc converts to an integer and back;
@@ -739,7 +753,7 @@ class Backend(Emitter):
             self.cmpj(g("GREATER_EQUAL"), (R2, 0), (d, 0), big)  # unsigned: NaN, inf above too
         else:
             self.cmpj(g("GREATER_EQUAL") | B32, (R2, 0), (IMM, big_bits), big)
-        if op == "nearest":
+        if op == FUnOp.NEAREST:
             lib.sljit_emit_fcopy(self.c, g("COPY_TO_F64") | fl, FR1, R2)
             self.op1(g("MOV"), (R2, 0), (IMM, s64(big_bits)))  # 2**52 (2**23); R1 keeps x's bits
             lib.sljit_emit_fcopy(self.c, g("COPY_TO_F64") | fl, FR2, R2)
@@ -751,13 +765,20 @@ class Backend(Emitter):
         self._fst(R2, FR1, w)
         self.op2(_w("AND", w), (R1, 0), (R1, 0), (IMM, s64(sign) if w else s32(sign)))
         self.op2(_w("OR", w), (R2, 0), (R2, 0), (R1, 0))
-        if op in ("floor", "ceil"):
+        if op == FUnOp.FLOOR or op == FUnOp.CEIL:
             lib.sljit_emit_fcopy(self.c, g("COPY_TO_F64") | fl, FR1, R2)
-            self._fcmpj("ORDERED_LESS_EQUAL" if op == "floor" else "ORDERED_GREATER_EQUAL",
+            self._fcmpj("ORDERED_LESS_EQUAL" if op == FUnOp.FLOOR else "ORDERED_GREATER_EQUAL",
                         FR1, FR0, w, done)  # fmt: skip
             self._fconst(FR2, 1.0, w)
             lib.sljit_emit_fop2(
-                self.c, g("SUB_F64" if op == "floor" else "ADD_F64") | fl, FR1, 0, FR1, 0, FR2, 0
+                self.c,
+                g("SUB_F64" if op == FUnOp.FLOOR else "ADD_F64") | fl,
+                FR1,
+                0,
+                FR1,
+                0,
+                FR2,
+                0,
             )
             self._fst(R2, FR1, w)
         self.jump(done)
@@ -768,7 +789,7 @@ class Backend(Emitter):
         self.bind(done)
         self.op1(g("MOV" if w else "MOV_U32"), (d, 0), (R2, 0))
 
-    def fcmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fcmp_set(self, cond: FCond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         self._fld(FR0, x, wide)
         self._fld(FR1, y, wide)
         t = g(FCOND[cond])
@@ -791,34 +812,27 @@ class Backend(Emitter):
         lib.sljit_emit_fop1(self.c, g("CMP_F64") | (0 if w else B32) | setflag(t), a, 0, b, 0)
         self.link(lib.sljit_emit_jump(self.c, t), label)
 
-    def convert(self, f: Frame, op: str, dst: Reg, x: Operand) -> None:
-        r, _, rest = op.partition(".")
+    def convert(self, f: Frame, op: Conv, dst: Reg, x: Operand) -> None:
+        r, src, signed, sat = CONV[op]
         d = dst.id
-        if rest.startswith("convert_"):  # f32/f64 from i32/i64, s/u
-            (
-                _,
-                src,
-            ) = rest.split("_", 1)
-            ti, sg = src.split("_")
-            name = f"CONV_F64_FROM_{'S' if sg == 's' else 'U'}{'32' if ti == 'i32' else 'W'}"
-            xo = _o(x, ti == "i64") if not isinstance(x, Imm) else None
+        if src == lir.I32 or src == lir.I64:  # f32/f64 from i32/i64, s/u
+            name = f"CONV_F64_FROM_{'S' if signed else 'U'}{'32' if src == lir.I32 else 'W'}"
+            xo = _o(x, src == lir.I64) if not isinstance(x, Imm) else None
             if xo is None:
-                self.move(Reg(R1), x, ti == "i64")
+                self.move(Reg(R1), x, src == lir.I64)
                 xo = (R1, 0)
-            lib.sljit_emit_fop1(self.c, g(name) | (0 if r == "f64" else B32), FR0, 0, *xo)
-            self._fst(d, FR0, r == "f64")
+            lib.sljit_emit_fop1(self.c, g(name) | (0 if r == lir.F64 else B32), FR0, 0, *xo)
+            self._fst(d, FR0, r == lir.F64)
             return
-        if rest in ("promote_f32", "demote_f64"):
-            w = rest == "demote_f64"
+        if r != lir.I32 and r != lir.I64:  # promote, demote
+            w = src == lir.F64
             self._fld(FR0, x, w)
-            name = "CONV_F64_FROM_F32" if r == "f64" else "CONV_F32_FROM_F64"
+            name = "CONV_F64_FROM_F32" if r == lir.F64 else "CONV_F32_FROM_F64"
             lib.sljit_emit_fop1(self.c, g(name), FR0, 0, FR0, 0)
-            self._fst(d, FR0, r == "f64")
+            self._fst(d, FR0, r == lir.F64)
             return
         # i32/i64.trunc[_sat]_f32/f64_s/u
-        sat = "_sat_" in rest
-        fsrc, sg = rest.split("_")[-2:]
-        w, n, signed = fsrc == "f64", 64 if r == "i64" else 32, sg == "s"
+        w, n = src == lir.F64, 64 if r == lir.I64 else 32
         self._fld(FR0, x, w)
         nan, low, high, done = Label(), Label(), Label(), Label()
         self._fcmpj("UNORDERED", FR0, FR0, w, nan)
@@ -1011,7 +1025,7 @@ class Backend(Emitter):
             rec = dst
         self.op1(g("MOV"), (dst.id, 0), (MEM1(rec.id), 8))
 
-    def _fminmax(self, op: str, d: int, x: Operand, y: Operand, w: bool) -> None:
+    def _fminmax(self, op: FBinOp, d: int, x: Operand, y: Operand, w: bool) -> None:
         """wasm min/max: NaN if either is NaN (x + y: a quiet NaN); equal operands differ at
         most in the sign bit (or: min, and: max); otherwise the smaller/larger one."""
         fl = 0 if w else B32
@@ -1020,7 +1034,7 @@ class Backend(Emitter):
         nan, eq, keep, done = Label(), Label(), Label(), Label()
         self._fcmpj("UNORDERED", FR0, FR1, w, nan)
         self._fcmpj("ORDERED_EQUAL", FR0, FR1, w, eq)
-        self._fcmpj("ORDERED_LESS" if op == "min" else "ORDERED_GREATER", FR0, FR1, w, keep)
+        self._fcmpj("ORDERED_LESS" if op == FBinOp.MIN else "ORDERED_GREATER", FR0, FR1, w, keep)
         lib.sljit_emit_fop1(self.c, g("MOV_F64") | fl, FR0, 0, FR1, 0)
         self.bind(keep)
         self._fst(d, FR0, w)
@@ -1032,7 +1046,7 @@ class Backend(Emitter):
         self.bind(eq)
         self._fst(R1, FR0, w)
         self._fst(R2, FR1, w)
-        self.op2(g("OR" if op == "min" else "AND"), (d, 0), (R1, 0), (R2, 0))
+        self.op2(g("OR" if op == FBinOp.MIN else "AND"), (d, 0), (R1, 0), (R2, 0))
         self.bind(done)
 
     # ------------------------------------------------------------ tables and bulk memory
@@ -1199,17 +1213,17 @@ class Backend(Emitter):
                 self.op2(g("ADD"), (r, 0), (r, 0), (MEM1(CTX), 8 * word))
         self._copy(8)
 
-    def wide(self, op: str, dst: Slot, args: tuple[Operand, ...]) -> None:
+    def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None:
         """S0008. Every operand is read into a register before a result slot is written (they
         may sit in tos, in the result slots or be imm64): R1, R2, S2 (memory 0's base, never an
         operand, reloaded from the context after: no frame slot, S0016) and R0 last, which may
         hold an operand. The carry pair is ADD/SUB with SLJIT_SET_CARRY then ADDC/SUBC on
         registers: nothing between them can touch the flags. The multiplies are sljit's LMUL
         (R1:R0 = R0 * R1)."""
-        if op in ("add128", "sub128"):
+        if op == WideOp.ADD128 or op == WideOp.SUB128:
             for r, x in zip((R1, R2, MB, R0), args, strict=True):
                 self.move(Reg(r), x, True)
-            lo, hi = ("ADD", "ADDC") if op == "add128" else ("SUB", "SUBC")
+            lo, hi = ("ADD", "ADDC") if op == WideOp.ADD128 else ("SUB", "SUBC")
             self.op2(g(lo) | g("SET_CARRY"), (R1, 0), (R1, 0), (MB, 0))
             self.op2(g(hi), (R2, 0), (R2, 0), (R0, 0))
             self.op1(g("MOV"), _o(dst, True), (R1, 0))
@@ -1218,7 +1232,7 @@ class Backend(Emitter):
             self.move(Reg(MB), args[0], True)
             self.move(Reg(R1), args[1], True)
             self.op1(g("MOV"), (R0, 0), (MB, 0))
-            lib.sljit_emit_op0(self.c, g("LMUL_SW" if op == "mul_wide_s" else "LMUL_UW"))
+            lib.sljit_emit_op0(self.c, g("LMUL_SW" if op == WideOp.MUL_WIDE_S else "LMUL_UW"))
             self.op1(g("MOV"), _o(dst, True), (R0, 0))
             self.op1(g("MOV"), _o(Slot(dst.k + 1), True), (R1, 0))
         self.op1(g("MOV"), (MB, 0), (MEM1(CTX), 8 * MEM0))

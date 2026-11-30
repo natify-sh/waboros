@@ -2,7 +2,7 @@
 title: Benchmarks
 kind: log
 status: current
-updated: 2026-11-24
+updated: 2026-11-30
 ---
 
 # Benchmarks
@@ -2510,3 +2510,25 @@ explicit:
   is about 5 % slower, unlike x86-64 (0.98, within noise). Not investigated in S0016 (no speed
   goal for the development target); the code differs from `jit-aarch64`'s in sljit's instruction
   selection, the pool (S3-S9) and the frame layout.
+
+## LIR vocabulary: compile time (S0019 step 1, 2026-11-30)
+
+The operation selectors as `IntEnum` members of `jit/common/lir.py` instead of strings, against the
+base commit (3ffe7ed), the same session. The code is unchanged (the six D35 lists of `jit-x86_64`,
+`jit-aarch64` and `jit-sljit-x86_64`, guard and explicit, identical), so only compile time is
+measured. Conditions: a fresh container, Intel Xeon @ 2.10 GHz, 4 vCPU, CPython 3.13.18, nothing
+else running (load average about 1). Standard set: CoreMark and the three corpus modules (`hash`,
+`mono`, `zip`), the sum of the four per compile, median of 10 compiles per process after one
+warm-up (scratch `ctime.py`), `taskset -c 2`, 10 rounds with the base and the new tree alternated
+in each cell (order swapped each round; the base imported from an extract of `src/` at 3ffe7ed),
+`jit-aarch64` compiled on this host (D35):
+
+| target, mode | base (ms) | `lir.py` (ms) | paired median | slower in |
+|---|---|---|---|---|
+| `jit-x86_64` explicit | 220.7 (212.9–241.3) | 217.8 (205.9–259.0) | −1.0 % | 3 of 10 |
+| `jit-x86_64` guard | 195.9 (185.2–205.8) | 190.2 (187.3–214.0) | −1.7 % | 4 of 10 |
+| `jit-aarch64` explicit | 214.2 (204.7–248.3) | 215.2 (204.2–245.7) | +0.1 % | 6 of 10 |
+| `jit-aarch64` guard | 198.6 (190.6–207.9) | 194.9 (188.5–200.9) | −1.2 % | 1 of 10 |
+
+Within S0019's bound of +2 % in every cell; the changes are noise. Sets and maps of members are
+module-level constants in every backend (S0019, "Why IntEnum").

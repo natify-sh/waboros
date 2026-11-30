@@ -2,7 +2,7 @@
 bounds checks of memory accesses, the end checks and operand rules of bulk memory and table
 operators, and the table element check. The low layer (`LowLayer`, S0011 "The low-layer
 contract") are the `ll_*` methods of each backend: they name the machine registers and fit
-every immediate to its encoding; this module names neither. Conditions are D39's names,
+every immediate to its encoding; this module names neither. Conditions are `lir.Cond` (S0019),
 unsigned 64-bit. Each backend's plug point (`_bounds`, `_element`, the bulk and table methods)
 creates the trap stub and passes its label: this module never sees a frame."""
 
@@ -10,6 +10,7 @@ from typing import Protocol, TypeVar
 
 from waboros.targets.jit.common.backend import AddK, Imm, Operand
 from waboros.targets.jit.common.guard import GUARD
+from waboros.targets.jit.common.lir import Cond
 
 M32, M64 = 0xFFFFFFFF, (1 << 64) - 1
 
@@ -32,8 +33,8 @@ class LowLayer(Protocol[L, H, A, E]):
     def ll_fold(self, r: int, offset: int, size: int) -> tuple[int, int]: ...  # r + offset
     def ll_add(self, dst: int, src: int | H, k: int) -> int: ...  # dst = src + k mod 2**64
     def ll_add_jc(self, dst: int, src: int, k: int, label: L) -> int: ...  # carry: to label
-    def ll_jcmp(self, cond: str, x: int, y: int | H, label: L) -> None: ...
-    def ll_jcmp_imm(self, cond: str, x: int | H, v: int, label: L) -> None: ...
+    def ll_jcmp(self, cond: Cond, x: int, y: int | H, label: L) -> None: ...
+    def ll_jcmp_imm(self, cond: Cond, x: int | H, v: int, label: L) -> None: ...
     def ll_access(self, base: H, r: int | None, disp: int, size: int) -> A: ...
     def ll_check_sum(self, r: int, n: int, limit: H, label: L, wide: bool) -> None: ...
     def ll_index(self, addr: Operand, wide: bool) -> int: ...  # IDX = addr, 64-bit or zero-ext.
@@ -72,11 +73,11 @@ def bounds(
             b.ll_jump(oob)
             ea = 0
         if not unchecked:
-            b.ll_jcmp_imm("lt_u", limit, ea + size, oob)
+            b.ll_jcmp_imm(Cond.LT_U, limit, ea + size, oob)
         return b.ll_access(base, None, ea, size)
     r, disp = b.ll_fold(b.ll_index32(addr), offset, size)
     if not unchecked:
-        b.ll_jcmp("gt_u", b.ll_add(b.TMP, r, disp + size), limit, oob)
+        b.ll_jcmp(Cond.GT_U, b.ll_add(b.TMP, r, disp + size), limit, oob)
     return b.ll_access(base, r, disp, size)
 
 
@@ -93,9 +94,9 @@ def _i64(
         offset = 0
     k = offset + size
     if k <= lo:
-        b.ll_jcmp("gt_u", r, b.ll_add(b.TMP, limit, -k), oob)
+        b.ll_jcmp(Cond.GT_U, r, b.ll_add(b.TMP, limit, -k), oob)
     else:
-        b.ll_jcmp("gt_u", b.ll_add_jc(b.TMP, r, k, oob), limit, oob)
+        b.ll_jcmp(Cond.GT_U, b.ll_add_jc(b.TMP, r, k, oob), limit, oob)
     r, disp = b.ll_fold(r, offset, size)
     return b.ll_access(base, r, disp, size)
 
@@ -162,5 +163,5 @@ def element(b: LowLayer[L, H, A, E], oob: L, word: int, index: Operand, a64: boo
     LESSONS 32); index >= the size (context word `word + 1`) traps to `oob`. Returns the
     element: 8 bytes at the elements' base (context word `word`) + 8 IDX."""
     r = b.ll_index(index, a64)
-    b.ll_jcmp("ge_u", r, b.ll_ctx_word(word + 1), oob)
+    b.ll_jcmp(Cond.GE_U, r, b.ll_ctx_word(word + 1), oob)
     return b.ll_element(word, r)

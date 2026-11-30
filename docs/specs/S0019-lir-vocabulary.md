@@ -2,7 +2,7 @@
 title: One LIR vocabulary - the operation names of D39 as one enumerated list
 kind: spec
 id: S0019
-status: approved
+status: implemented
 superseded_by:
 related: [D17, D26, D39, D41, D53, D60, D68, S0004, S0011, S0016]
 owner: maintainer
@@ -359,3 +359,18 @@ it before the C core.
   for Q8 (opaque positions).
 * 2026-11-30: approved by the maintainer. Step 1 goes to the `jit-engineer` (it touches both D39
   backends and `jit-sljit`), with a `reviewer` after.
+* 2026-11-30: step 1 done, with its docs (step 2): `jit/common/lir.py` and every consumer on it
+  (`backend.py`, `compiler.py`, `gc.py`, `lower.py`, `simd.py`, the three backends, and the v128
+  global selectors in the two SIMD lowerings' `emit`), `tests/jit/test_lir.py`. `Conv` follows
+  the opcodes strictly (0xA8-0xBB, then 0xFC00-0xFC07): its last member is
+  `I64_TRUNC_SAT_F64_U`, not `F64_PROMOTE_F32` as the sketch under "Form" shows. Each backend's
+  divrem tests use two sets of its own (`DIV_SIGNED`, `DIV_REM`). The six `jit_dump` lists are
+  identical to the base commit's. The 16 `.wbo` files of `artifact_dump` are byte-identical except
+  for the development compiler string (LESSONS 170). The spec suite gives the same counts on
+  `jit-x86_64` and `jit-sljit-x86_64` (64 229 pass, 0 fail, 0 xfail). Compile time is −1.7 % to
+  +0.1 % (BENCHMARKS.md, "LIR vocabulary"). Left: step 3, the review.
+* 2026-11-30: review fixes (no defect found): `test_lir.py` asserts every backend table entry by
+  entry against the base commit's, so a swapped pair fails; the wasm value types are defined once,
+  in `lir.py` (`compiler.py` imports them); S0008's `wide` signature and TESTING.md updated.
+* 2026-11-30: implemented (step 1 and its review). Q4 (`jit-sljit` onto `lower.py`) is its own
+  step, next.

@@ -2,7 +2,7 @@
 title: sljit as a backend for the long tail - our core over sljit, as a micro-compiler
 kind: reference
 status: draft
-updated: 2026-11-24
+updated: 2026-11-30
 ---
 
 # sljit as a backend for the long tail: our core over sljit, as a micro-compiler
@@ -111,7 +111,9 @@ as the LIR vocabulary, it becomes the contract for three consumers: the hand-wri
 (x86-64, aarch64, riscv64), the sljit backend, and the core's C/Zig port. The review of that
 formalisation should check every operation's mapping onto sljit: an operation that does not map to
 one or two sljit calls is a sign it is tied to one ISA, and that is better found before the
-vocabulary is frozen.
+vocabulary is frozen. *Done: [S0019](specs/S0019-lir-vocabulary.md) maps every operation onto
+sljit and flags those above three calls (F1-F20, none moved, maintainer 2026-11-29); the
+vocabulary is `jit/common/lir.py` (S0019 step 1, 2026-11-30).*
 
 ## Evidence (measured 2026-11-03/04, this machine, x86-64, one core)
 
