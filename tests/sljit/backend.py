@@ -47,7 +47,7 @@ from waboros.targets.base import TrapCode, Unsupported
 from waboros.targets.jit.aarch64 import encoder as _enc_a64
 from waboros.targets.jit.aarch64 import simd as _simd_a64
 from waboros.targets.jit.common import gc as _gc
-from waboros.targets.jit.common import lir
+from waboros.targets.jit.common import lir, lower
 from waboros.targets.jit.common.backend import AddK, Dst, Imm, Operand, Reg, Slot
 from waboros.targets.jit.common.compiler import EXN, SUPPORTED, WIDEOPS
 from waboros.targets.jit.common.context import (
@@ -64,7 +64,6 @@ from waboros.targets.jit.common.context import (
     VSTACK_LIMIT,
     Layout,
 )
-from waboros.targets.jit.common.guard import GUARD
 from waboros.targets.jit.common.lir import (
     CONV,
     BinOp,
@@ -889,78 +888,151 @@ class Backend(Emitter):
         self.op1(g("MOV"), (dst.id, 0), (MEM1(CTX), 8 * mem + 8))
         self.op2(g("MLSHR"), (dst.id, 0), (dst.id, 0), (IMM, 16))
 
-    def _access(
+    def _bounds(
         self, f: Frame, addr: Operand | AddK, offset: int, size: int, mem: int, a64: bool,
         lo: int,
     ) -> tuple[int, int]:  # fmt: skip
-        """The memory operand of an access; bounds checked (explicit) or a fault point armed
-        (guard). R1 holds the index; R2 is free afterwards. An i64 memory (S0009, `a64`): the
-        index is 64-bit and always checked explicitly, as common/lower.py's `_i64`."""
-        limit = (MEM1(CTX), 8 * mem + 8)
+        """The bounds check (R3), written once in `lower.bounds` (S0011): the memory operand of
+        the access, checked (explicit) or with a fault point armed (guard). R1 holds the index;
+        R2 is free afterwards."""
+        assert self._oob is None, "an unchecked access without its fault point"
         oob = self._stub(f, TrapCode.MEMORY_OUT_OF_BOUNDS)
-        if a64 and not isinstance(addr, Imm):
-            self.op1(g("MOV"), (R1, 0), _o(addr, True))
-            if offset + size > M64:  # no index is in bounds (dead code follows, well-formed)
-                self.jump(oob)
-                offset = 0
-            k = offset + size
-            if k <= lo:  # the size L >= lo >= k: L - k cannot wrap; idx > L - k traps
-                self.op1(g("MOV"), (R2, 0), limit)
-                self.op2(g("SUB"), (R2, 0), (R2, 0), (IMM, s64(k)))
-                self.cmpj(g("GREATER"), (R1, 0), (R2, 0), oob)
-            else:  # idx + k carrying out of 64 bits traps, then idx + k > L
-                self.op1(g("MOV"), (R2, 0), (IMM, s64(k)))  # a register: an immediate add may
-                self.op2(g("ADD") | g("SET_CARRY"), (R2, 0), (R1, 0), (R2, 0))  # become a sub
-                self.link(lib.sljit_emit_jump(self.c, g("CARRY")), oob)
-                self.cmpj(g("GREATER"), (R2, 0), limit, oob)
-            if offset:
-                self.op1(g("MOV"), (R2, 0), (IMM, s64(offset)))
-                self.op2(g("ADD"), (R1, 0), (R1, 0), (R2, 0))
-            return self._base(R1, mem)
-        guarded = self.guard and not a64 and (
-            (addr.value & M32) + offset + size <= (1 << 32) + GUARD if isinstance(addr, Imm)
-            else offset + size <= GUARD
-        )  # fmt: skip
-        if isinstance(addr, Imm):
-            ea = (addr.value & (M64 if a64 else M32)) + offset
-            if ea + size > M64:  # ends past 2**64: no memory holds it
-                self.jump(oob)
-                ea = 0
-            if not guarded:
-                end = ea + size
-                if end < 1 << 31:
-                    self.cmpj(g("LESS"), limit, (IMM, end), oob)
-                else:  # unsigned: through a register (sljit may turn a negative immediate around)
-                    self.op1(g("MOV"), (R2, 0), (IMM, s64(end)))
-                    self.cmpj(g("LESS"), limit, (R2, 0), oob)
-            if mem == MEM0 and ea < 1 << 31 and not (guarded and A64):
-                res = (MEM1(MB), ea)
-            elif mem == MEM0:  # aarch64, guard: [base, index] is one instruction, so the fault
-                self.op1(g("MOV"), (R1, 0), (IMM, s64(ea)))  # point's label is on the faulting
-                res = MEM2(MB, R1), 0  # one (an offset the immediate form cannot take would
-            else:  # become an `add` before it)
-                self.op1(g("MOV"), (R1, 0), (IMM, s64(ea)))
-                res = self._base(R1, mem)
-        else:
-            if isinstance(addr, AddK):
-                self.op2(g("ADD32"), (R1, 0), (addr.id, 0), (IMM, s32(addr.k)))
-            else:
-                self.op1(g("MOV_U32"), (R1, 0), _o(addr, True))
-            if offset:
-                self.op2(g("ADD"), (R1, 0), (R1, 0), (IMM, offset))
-            if not guarded:
-                self.op2(g("ADD"), (R2, 0), (R1, 0), (IMM, size))
-                self.cmpj(g("GREATER"), (R2, 0), limit, oob)
-            res = self._base(R1, mem)
-        if guarded:
-            self._oob = oob
-        return res
+        return lower.bounds(self, oob, addr, offset, size, mem, a64, lo)
 
-    def _base(self, idx: int, mem: int) -> tuple[int, int]:
-        if mem == MEM0:
-            return MEM2(MB, idx), 0
-        self.op2(g("ADD"), (idx, 0), (idx, 0), (MEM1(CTX), 8 * mem))
-        return MEM1(idx), 0
+    # ------------------------------------------------------------ low layer (S0011, S0019 Q4)
+    # The operations `lower` composes, each 1-4 sljit calls. Registers are sljit ids; a handle
+    # (a memory's base or size, a table word) and an access are sljit operands (arg, argw).
+    # Only R1 and R2 are written (the bulk ops: R0, R1, R2, the operands); flags are consumed
+    # only inside `ll_jcmp`, `ll_jcmp_imm`, `ll_add_jc` and `ll_check_sum`. i32 values rely on
+    # x86-64 and aarch64 zeroing the upper half of a 32-bit op (sljit leaves it undefined).
+    IDX: int = R1
+    TMP: int = R2
+
+    def ll_mem(self, mem: int) -> tuple[tuple[int, int], tuple[int, int]]:
+        """Memory 0's base is S2; any other base, and every size, is read from the context."""
+        base = (MB, 0) if mem == MEM0 else (MEM1(CTX), 8 * mem)
+        return base, (MEM1(CTX), 8 * mem + 8)
+
+    def ll_fault_next(self, label: Label) -> None:
+        self._oob = label
+
+    def ll_jump(self, label: Label) -> None:
+        self.jump(label)
+
+    def ll_index32(self, addr: Operand | AddK) -> int:
+        if isinstance(addr, AddK):
+            self.op2(g("ADD32"), (R1, 0), (addr.id, 0), (IMM, s32(addr.k)))
+        elif isinstance(addr, Imm):
+            self.op1(g("MOV"), (R1, 0), (IMM, addr.value & M32))
+        else:
+            self.op1(g("MOV_U32"), (R1, 0), _o(addr, True))
+        return R1
+
+    def ll_index64(self, addr: Operand) -> int:
+        if isinstance(addr, Reg):
+            return addr.id
+        assert isinstance(addr, Slot), "a constant address is folded by the caller"
+        self.op1(g("MOV"), (R1, 0), _o(addr, True))
+        return R1
+
+    def ll_fold(self, r: int, offset: int, size: int) -> tuple[int, int]:
+        """Always into the index: sljit's [base + index] has no displacement."""
+        if offset:
+            self.op2(g("ADD"), (R1, 0), (r, 0), (IMM, s64(offset)))
+            return R1, 0
+        return r, 0
+
+    def ll_add(self, dst: int, src: int | tuple[int, int], k: int) -> int:
+        self.op2(g("ADD"), (dst, 0), (src, 0) if isinstance(src, int) else src, (IMM, s64(k)))
+        return dst
+
+    def ll_add_jc(self, dst: int, src: int, k: int, label: Label) -> int:
+        """k through a register: sljit may turn an add of a negative immediate into a sub,
+        which inverts the carry."""
+        assert dst != src
+        self.op1(g("MOV"), (dst, 0), (IMM, s64(k)))
+        self.op2(g("ADD") | g("SET_CARRY"), (dst, 0), (src, 0), (dst, 0))
+        self.link(lib.sljit_emit_jump(self.c, g("CARRY")), label)
+        return dst
+
+    def ll_jcmp(self, cond: Cond, x: int, y: int | tuple[int, int], label: Label) -> None:
+        self.cmpj(g(COND[cond]), (x, 0), (y, 0) if isinstance(y, int) else y, label)
+
+    def ll_jcmp_imm(self, cond: Cond, x: int | tuple[int, int], v: int, label: Label) -> None:
+        """v >= 2**31 through R2: sljit may turn a negative immediate around."""
+        xo = (x, 0) if isinstance(x, int) else x
+        if v < 1 << 31:
+            self.cmpj(g(COND[cond]), xo, (IMM, v), label)
+            return
+        assert xo[0] != R2
+        self.op1(g("MOV"), (R2, 0), (IMM, s64(v)))
+        self.cmpj(g(COND[cond]), xo, (R2, 0), label)
+
+    def ll_access(
+        self, base: tuple[int, int], r: int | None, disp: int, size: int
+    ) -> tuple[int, int]:  # fmt: skip
+        """[base + r + disp]. No index: [S2 + disp] for disp < 2**31, except on aarch64 with a
+        fault point pending ([base, index] is one instruction, so the fault point's label is on
+        the faulting one; an offset the immediate form cannot take would become an add before
+        it); else R1 = disp. A base in a context word is added into R1."""
+        if r is None:
+            if base[0] == MB and disp < 1 << 31 and not (A64 and self._oob is not None):
+                return MEM1(MB), disp
+            self.op1(g("MOV"), (R1, 0), (IMM, s64(disp)))
+            r = R1
+        else:
+            assert disp == 0, "ll_fold always folds"
+        if base[0] == MB:
+            return MEM2(MB, r), 0
+        self.op2(g("ADD"), (R1, 0), (r, 0), base)
+        return MEM1(R1), 0
+
+    def ll_check_sum(
+        self, r: int, n: int, limit: tuple[int, int], label: Label, wide: bool
+    ) -> None:  # fmt: skip
+        """r + n <= limit or `label`; `wide`: also a carry out of 64 bits. No register is free
+        (R0, R1, R2 are the bulk operands), so r is added in place and restored."""
+        if wide:
+            self.op2(g("ADD") | g("SET_CARRY"), (r, 0), (r, 0), (n, 0))
+            self.link(lib.sljit_emit_jump(self.c, g("CARRY")), label)
+        else:
+            self.op2(g("ADD"), (r, 0), (r, 0), (n, 0))
+        self.cmpj(g("GREATER"), (r, 0), limit, label)
+        self.op2(g("SUB"), (r, 0), (r, 0), (n, 0))
+
+    def ll_index(self, addr: Operand, wide: bool) -> int:
+        """R1 = addr: 64 bits, or the i32 zero-extended; copied even from a register."""
+        if isinstance(addr, Imm):
+            self.op1(g("MOV"), (R1, 0), (IMM, s64(addr.value & (M64 if wide else M32))))
+        else:
+            self.op1(g("MOV" if wide else "MOV_U32"), (R1, 0), _o(addr, True))
+        return R1
+
+    def ll_ctx_word(self, word: int) -> tuple[int, int]:
+        return MEM1(CTX), 8 * word
+
+    def ll_element(self, word: int, r: int) -> tuple[int, int]:
+        self.op1(g("MOV"), (R2, 0), (MEM1(CTX), 8 * word))
+        return MEM2(R2, r), 3
+
+    def ll_three(
+        self, x: Operand, y: Operand, z: Operand, wx: bool, wy: bool, wz: bool
+    ) -> tuple[int, int, int]:  # fmt: skip
+        """R2 = y, R1 = z, R0 = x, each 64-bit if its flag says so, else zero-extended; R0,
+        which may hold an operand, last (R1 and R2 never do)."""
+        self.move(Reg(R2), y, wy)
+        self.move(Reg(R1), z, wz)
+        self.move(Reg(R0), x, wx)
+        if isinstance(x, Reg) and x.id == R0 and not wx:
+            self.op1(g("MOV_U32"), (R0, 0), (R0, 0))
+        return R0, R2, R1
+
+    def ll_addr(self, r: int, base: tuple[int, int]) -> None:
+        self.op2(g("ADD"), (r, 0), (r, 0), base)
+
+    def ll_elem_addr(self, r: int, word: int) -> None:
+        self.op2(g("MSHL"), (r, 0), (r, 0), (IMM, 3))
+        self.op2(g("ADD"), (r, 0), (r, 0), (MEM1(CTX), 8 * word))
 
     def _fault_point(self) -> None:
         if self._oob is not None:
@@ -971,7 +1043,7 @@ class Backend(Emitter):
         self, f: Frame, size: int, signed: bool, wide: bool, dst: Reg, addr: Operand | AddK,
         offset: int, mem: int, *, a64: bool, lo: int,
     ) -> None:  # fmt: skip
-        m = self._access(f, addr, offset, size, mem, a64, lo)
+        m = self._bounds(f, addr, offset, size, mem, a64, lo)
         if size == 8:
             op = "MOV"
         elif size == 4:
@@ -988,7 +1060,7 @@ class Backend(Emitter):
         self, f: Frame, size: int, addr: Operand | AddK, offset: int, src: Operand, mem: int, *,
         a64: bool, lo: int = 0,
     ) -> None:  # fmt: skip
-        m = self._access(f, addr, offset, size, mem, a64, lo)
+        m = self._bounds(f, addr, offset, size, mem, a64, lo)
         s = _o(src, True)
         if isinstance(src, Slot) or (
             isinstance(src, Imm) and (A64 or not -(1 << 31) <= s[1] < 1 << 31)
@@ -1050,25 +1122,11 @@ class Backend(Emitter):
         self.bind(done)
 
     # ------------------------------------------------------------ tables and bulk memory
-    def _index(self, r: int, index: Operand, a64: bool) -> None:
-        """r = a table index: 64-bit for a table64, else zero-extended (copied even from a
-        register)."""
-        if isinstance(index, Imm):
-            self.op1(g("MOV"), (r, 0), (IMM, s64(index.value & (M64 if a64 else M32))))
-        else:
-            self.op1(g("MOV" if a64 else "MOV_U32"), (r, 0), _o(index, True))
-
     def _element(self, f: Frame, word: int, index: Operand, a64: bool) -> tuple[int, int]:
-        """Bounds-check index (R1) against the table's size; the element via R2 = base."""
-        self._index(R1, index, a64)
-        self.cmpj(
-            g("GREATER_EQUAL"),
-            (R1, 0),
-            (MEM1(CTX), 8 * word + 8),
-            self._stub(f, TrapCode.TABLE_OUT_OF_BOUNDS),
-        )
-        self.op1(g("MOV"), (R2, 0), (MEM1(CTX), 8 * word))
-        return MEM2(R2, R1), 3
+        """The element check, written once in `lower.element` (S0011): R1 = the index, the
+        element [R2 + 8 R1]."""
+        oob = self._stub(f, TrapCode.TABLE_OUT_OF_BOUNDS)
+        return lower.element(self, oob, word, index, a64)
 
     def table_get(self, f: Frame, dst: Reg, word: int, index: Operand, *, a64: bool) -> None:
         self.op1(g("MOV"), (dst.id, 0), self._element(f, word, index, a64))
@@ -1077,29 +1135,6 @@ class Backend(Emitter):
         self, f: Frame, word: int, index: Operand, value: Operand, *, a64: bool
     ) -> None:  # fmt: skip
         self.op1(g("MOV"), self._element(f, word, index, a64), _o(value, True))
-
-    def _three(self, x: Operand, y: Operand, z: Operand, wx: bool, wy: bool, wz: bool) -> None:
-        """R0 = x, R2 = y, R1 = z, each 64-bit if its flag says so, else zero-extended; R0, which
-        may hold an operand, last."""
-        self.move(Reg(R2), y, wy)
-        self.move(Reg(R1), z, wz)
-        self.move(Reg(R0), x, wx)
-        if isinstance(x, Reg) and x.id == R0 and not wx:
-            self.op1(g("MOV_U32"), (R0, 0), (R0, 0))
-
-    def _end_check(
-        self, f: Frame, r: int, limit: tuple[int, int], code: int, wide: bool = False
-    ) -> None:
-        """r + R1 must not exceed `limit`. Not wide, both are below 2**32 and the sum cannot
-        wrap; wide (S0009), a carry out of 64 bits is out of bounds."""
-        stub = self._stub(f, code)
-        if wide:
-            self.op2(g("ADD") | g("SET_CARRY"), (r, 0), (r, 0), (R1, 0))
-            self.link(lib.sljit_emit_jump(self.c, g("CARRY")), stub)
-        else:
-            self.op2(g("ADD"), (r, 0), (r, 0), (R1, 0))
-        self.cmpj(g("GREATER"), (r, 0), limit, stub)
-        self.op2(g("SUB"), (r, 0), (r, 0), (R1, 0))
 
     def _fill(self) -> None:
         """R1 bytes at [R0] = the byte of R2: 8 at a time, then single bytes (as the hand-written
@@ -1164,31 +1199,22 @@ class Backend(Emitter):
     def memory_fill(
         self, f: Frame, d: Operand, v: Operand, n: Operand, mem: int, *, a64: bool
     ) -> None:  # fmt: skip
-        self._three(d, v, n, a64, False, a64)
-        self._end_check(f, R0, (MEM1(CTX), 8 * mem + 8), TrapCode.MEMORY_OUT_OF_BOUNDS, a64)
-        self.op2(g("ADD"), (R0, 0), (R0, 0), (MEM1(CTX), 8 * mem))
+        oob = self._stub(f, TrapCode.MEMORY_OUT_OF_BOUNDS)
+        lower.memory_fill(self, oob, d, v, n, mem, a64)  # R0, R2, R1
         self._fill()
 
     def memory_copy(
         self, f: Frame, d: Operand, s: Operand, n: Operand, dmem: int, smem: int, *,
         a64: tuple[bool, bool],
     ) -> None:  # fmt: skip
-        oob = TrapCode.MEMORY_OUT_OF_BOUNDS
-        ad, as_ = a64
-        self._three(d, s, n, ad, as_, ad and as_)
-        self._end_check(f, R0, (MEM1(CTX), 8 * dmem + 8), oob, ad)
-        self._end_check(f, R2, (MEM1(CTX), 8 * smem + 8), oob, as_)
-        self.op2(g("ADD"), (R0, 0), (R0, 0), (MEM1(CTX), 8 * dmem))
-        self.op2(g("ADD"), (R2, 0), (R2, 0), (MEM1(CTX), 8 * smem))
+        oob = self._stub(f, TrapCode.MEMORY_OUT_OF_BOUNDS)
+        lower.memory_copy(self, oob, d, s, n, dmem, smem, a64)  # R0, R2, R1
         self._copy(1)
 
     def table_fill(
         self, f: Frame, word: int, i: Operand, v: Operand, n: Operand, *, a64: bool
     ) -> None:  # fmt: skip
-        self._three(i, v, n, a64, True, a64)
-        self._end_check(f, R0, (MEM1(CTX), 8 * word + 8), TrapCode.TABLE_OUT_OF_BOUNDS, a64)
-        self.op2(g("MSHL"), (R0, 0), (R0, 0), (IMM, 3))
-        self.op2(g("ADD"), (R0, 0), (R0, 0), (MEM1(CTX), 8 * word))
+        lower.table_fill(self, self._stub(f, TrapCode.TABLE_OUT_OF_BOUNDS), word, i, v, n, a64)
         loop, done = Label(), Label()
         self.bind(loop)
         self.cmpj(g("EQUAL"), (R1, 0), (IMM, 0), done)
@@ -1202,15 +1228,9 @@ class Backend(Emitter):
         self, f: Frame, dst: int, src: int, d: Operand, s: Operand, n: Operand, *,
         a64: tuple[bool, bool],
     ) -> None:  # fmt: skip
-        oob = TrapCode.TABLE_OUT_OF_BOUNDS
-        ad, as_ = a64
-        self._three(d, s, n, ad, as_, ad and as_)
-        self._end_check(f, R0, (MEM1(CTX), 8 * dst + 8), oob, ad)
-        self._end_check(f, R2, (MEM1(CTX), 8 * src + 8), oob, as_)
-        for r, word in ((R0, dst), (R2, src), (R1, None)):
-            self.op2(g("MSHL"), (r, 0), (r, 0), (IMM, 3))
-            if word is not None:
-                self.op2(g("ADD"), (r, 0), (r, 0), (MEM1(CTX), 8 * word))
+        oob = self._stub(f, TrapCode.TABLE_OUT_OF_BOUNDS)
+        lower.table_copy(self, oob, dst, src, d, s, n, a64)  # R0, R2, R1
+        self.op2(g("MSHL"), (R1, 0), (R1, 0), (IMM, 3))
         self._copy(8)
 
     def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None:
@@ -1267,7 +1287,7 @@ class Backend(Emitter):
                 addr = Reg(me._unphys[addr.id])
             elif isinstance(addr, AddK):
                 addr = AddK(me._unphys[addr.id], addr.k)
-            op, disp = me._access(f, addr, offset, size, mem, a64, lo)
+            op, disp = me._bounds(f, addr, offset, size, mem, a64, lo)
             base, idx = op & 0x7F, (op >> 8) & 0x7F
             return _enc.Mem(ph(base), disp, ph(idx) if idx else None, 1)
 
@@ -1308,7 +1328,7 @@ class Backend(Emitter):
                 addr = Reg(me._unphys[addr.id])
             elif isinstance(addr, AddK):
                 addr = AddK(me._unphys[addr.id], addr.k)
-            op, disp = me._access(f, addr, offset, size, mem, a64, lo)
+            op, disp = me._bounds(f, addr, offset, size, mem, a64, lo)
             base, idx = op & 0x7F, (op >> 8) & 0x7F
             if not idx and disp:
                 me.op1(g("MOV"), (R1, 0), (IMM, disp))
@@ -1437,15 +1457,7 @@ class Backend(Emitter):
     def _table_record(self, f: Frame, table: int, sig: int, index: Operand, a64: bool) -> None:
         """R1 = the function record of element `index`: bounds, null, signature (Wasmtime's
         codes, in the spec's order)."""
-        self._index(R2, index, a64)
-        self.cmpj(
-            g("GREATER_EQUAL"),
-            (R2, 0),
-            (MEM1(CTX), 8 * table + 8),
-            self._stub(f, TrapCode.TABLE_OUT_OF_BOUNDS),
-        )
-        self.op1(g("MOV"), (R1, 0), (MEM1(CTX), 8 * table))
-        self.op1(g("MOV"), (R1, 0), (MEM2(R1, R2), 3))
+        self.op1(g("MOV"), (R1, 0), self._element(f, table, index, a64))
         self.cmpj(g("EQUAL"), (R1, 0), (IMM, 0), self._stub(f, TrapCode.INDIRECT_CALL_TO_NULL))
         self.op1(g("MOV"), (R2, 0), (MEM1(CTX), 8 * sig))
         self.cmpj(g("NOT_EQUAL"), (R2, 0), (MEM1(R1), 8), self._stub(f, TrapCode.BAD_SIGNATURE))

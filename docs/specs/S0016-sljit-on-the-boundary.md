@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D23, D30, D35, D39, D47, D56, D59, D60, D61, D64, D66, D67, D68, D70, D71, D73, D74, R2, R3, S0004, S0013, S0014, S0015]
 owner: maintainer
-updated: 2026-11-25
+updated: 2026-12-01
 ---
 
 # S0016 jit-sljit on the boundary: the first second compiler in a mixed store
@@ -946,3 +946,6 @@ In the step that makes each untrue; step 7 for the rest.
   not a priority.
 * 2026-11-26 (S0017 step 0): `waboros_sljit.c` has a Windows branch of the allocator hooks (`VirtualAlloc`/`VirtualFree`, the same header page and layout as the `mmap` branch); the win64 test host (`waboros_sljit_test_win64_*`) is excluded on `_WIN32`.
 * 2026-11-26: `SLJIT_CONFIG_X86_CET` is set on `_M_X64` too (MSVC defines no `__x86_64__`, so the Windows x64 build had no `endbr64` in `sljit_emit_enter`); `test_native.c` `test_baseline` checks the entry starts with `endbr64` (a build without the define and with `-fcf-protection=none` fails it: GCC's default `-fcf-protection` defines `__CET__`, which turns CET on inside sljit as well).
+* 2026-12-01 ([S0019](S0019-lir-vocabulary.md) Q4): the backend's bounds, end and element checks
+  are `jit/common/lower.py`'s, over its own 18 `ll_*` operations (S0011, "On sljit"), as on the
+  hand-written backends (D53). CoreMark code is unchanged on `jit-sljit-x86_64`.

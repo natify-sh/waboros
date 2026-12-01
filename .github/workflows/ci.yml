@@ -325,7 +325,9 @@ jobs:
         env:
           WABOROS_JIT_WALK_CHECK: "1"
           WABOROS_JIT_GC_POISON: "1"
-      - run: uv run pytest -q tests/jit/test_boundary.py tests/sljit tests/spec/test_runner.py --jit-bounds guard,explicit
+      # jit-sljit must be registered here, so its test_low_layer cases cannot skip silently
+      - run: uv run python -c "import sys, tests.sljit; from waboros.targets.base import TARGETS; sys.exit('jit-sljit-x86_64' not in TARGETS)"
+      - run: uv run pytest -q tests/jit/test_boundary.py tests/jit/test_low_layer.py tests/sljit tests/spec/test_runner.py --jit-bounds guard,explicit
       # mixed stores (S0016 step 3) and the files of both compilers, in-process and through files
       - run: |
           uv run pytest -q -n auto tests/jit/test_mixed.py tests/artifact --jit-bounds guard,explicit
@@ -422,6 +424,8 @@ jobs:
       # disassembly are left out (they need GNU objdump with x86-64, which these runners lack).
       # Explicit bounds: Arm may tear a straddling 16-byte store in guard mode (D45), which
       # test_simd_abi compares; guard mode is covered by the spec suite and test_guard.py below
+      # jit-sljit must be registered here, so its test_low_layer cases cannot skip silently
+      - run: uv run python -c "import sys, tests.sljit; from waboros.targets.base import TARGETS; sys.exit('jit-sljit-aarch64' not in TARGETS)"
       - run: uv run pytest tests/jit -n auto -v -rs -k "not isa_check and not isa_levels and not decode_and_reassemble"
         env:
           WABOROS_JIT_REQUIRE: "1"

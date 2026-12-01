@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D17, D26, D39, D41, D53, D60, D68, S0004, S0011, S0016]
 owner: maintainer
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # S0019 One LIR vocabulary: the operation names of D39 as one enumerated list
@@ -44,7 +44,7 @@ format, the context ABI and the ISA policy do not change, so no version changes 
     own later amendment if the maintainer chooses it (flags below).
   * SIMD keeps the wasm opcode as its selector (see "SIMD"). No sljit SIMD API.
   * No C header yet: the C core's spec writes it from this list.
-  * No move of `tests/sljit/backend.py` onto `lower.py` (Q4).
+  * No move of `tests/sljit/backend.py` onto `lower.py` (Q4: its own step, done 2026-12-01).
   * `pyc`, `mpy`, HIR, the PoC and the artifact format are untouched.
 
 ## Inventory (2026-11-27, branch `gc`)
@@ -88,9 +88,10 @@ Other differences found:
 * `rewind` and the far-mode retry exist for the hand-written encoders only. sljit's branches
   always reach, and its `rewind` asserts (allowed by D39: "a backend whose branches always reach
   never asks").
-* `tests/sljit/backend.py` does not implement the low layer. It writes the bounds, end and
+* `tests/sljit/backend.py` did not implement the low layer. It wrote the bounds, end and
   element checks itself (`_access`, `_end_check`, `_element`) instead of going through
-  `lower.py`. So the R3 rules exist twice in the repository, which departs from D53 (Q4).
+  `lower.py`, so the R3 rules existed twice in the repository, which departed from D53. Since
+  Q4's step (2026-12-01) it implements the 18 `ll_*` operations and calls `lower.py`.
 
 ## The mapping onto sljit
 Counts are sljit API calls in `tests/sljit/backend.py`, operand moves and labels included. They
@@ -128,11 +129,11 @@ marks an operation above three calls or with custom words.
 | ✱ `c_entry` `host_thunk` `c_entry_shared` | 3; 10; about 15 + helpers | stub bytes, int3 pad | F16 |
 | `rewind` | | | F17 |
 
-Low layer (S0011), for Q4: `ll_jcmp`, `ll_jcmp_imm`, `ll_add`, `ll_addr`, `ll_index32`,
-`ll_index64`, `ll_index`, `ll_jump` and `ll_fault_next` are 1 call each. `ll_add_jc` and
-`ll_elem_addr` are 2. `ll_three` and `ll_check_sum` are 3-4. `ll_mem`, `ll_ctx_word`,
-`ll_element`, `ll_fold` and `ll_access` are 0-1 (they return an operand). So every operation of
-the low layer maps onto one to four sljit calls.
+Low layer (S0011), as implemented in Q4's step (S0011, "On sljit"): `ll_mem`, `ll_ctx_word` and
+`ll_fault_next` emit nothing; `ll_index64` and `ll_fold` 0-1 calls; `ll_access` 0-2;
+`ll_jump`, `ll_index32`, `ll_index`, `ll_add`, `ll_jcmp`, `ll_element` and `ll_addr` 1;
+`ll_jcmp_imm` 1-2; `ll_elem_addr` 2; `ll_add_jc` 3; `ll_three` 2-4; `ll_check_sum` 3-4. So every
+operation of the low layer maps onto at most four sljit calls.
 
 ### The flags and a proposal for each
 "Bytes" means: would the proposal change the code of `jit-x86_64` or `jit-aarch64`?
@@ -166,7 +167,7 @@ the low layer maps onto one to four sljit calls.
   whole operation lets each backend choose its form.
 * **F9 trapping and saturating truncations: keep.** Semantic: range checks and traps.
 * **F10 memory and table accesses: keep.** Semantic (R3). The bounds rules are `lower.py`'s on
-  both hand-written backends, but `jit-sljit` re-derives them (Q4).
+  all three backends (`jit-sljit` since Q4's step).
 * **F11 bulk operators: keep.** Semantic: loops with no C library and no process address. The
   operation is the right unit for a backend that has `rep movsb` or a runtime service later.
 * **F12 `simd`: keep the selector; the operation is ISA-tied on purpose.** sljit adds only the
@@ -374,3 +375,11 @@ it before the C core.
   in `lir.py` (`compiler.py` imports them); S0008's `wide` signature and TESTING.md updated.
 * 2026-11-30: implemented (step 1 and its review). Q4 (`jit-sljit` onto `lower.py`) is its own
   step, next.
+* 2026-12-01: Q4 implemented: `jit-sljit` implements the 18 `ll_*` operations (S0011, "On
+  sljit") and its plug points (`_bounds`, `_element`, the four bulk methods, `call_indirect`'s
+  element check) call `lower.py`; `_access`, `_base`, `_index`, `_three` and `_end_check` are gone.
+  `jit-x86_64` and `jit-aarch64`: D35 lists identical, both modes. `jit-sljit-x86_64`: CoreMark
+  byte-identical; 274 of 2 527 spec modules change, the same in both modes (classes in S0011's
+  Changes); the spec suite 64 229 pass, 0 fail, 0 xfail in guard, explicit and through files,
+  `spec_diff` against `jit-x86_64` empty. CoreMark and compile time: BENCHMARKS.md, "jit-sljit
+  on the low layer".

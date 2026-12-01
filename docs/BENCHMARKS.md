@@ -2,7 +2,7 @@
 title: Benchmarks
 kind: log
 status: current
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Benchmarks
@@ -2532,3 +2532,36 @@ in each cell (order swapped each round; the base imported from an extract of `sr
 
 Within S0019's bound of +2 % in every cell; the changes are noise. Sets and maps of members are
 module-level constants in every backend (S0019, "Why IntEnum").
+
+## jit-sljit on the low layer: CoreMark and compile time (S0019 Q4, 2026-12-01)
+
+`jit-sljit` implements S0011's `ll_*` operations and calls `lower.py` instead of its own checks,
+against the base commit (cf73d2e), the same session. CoreMark's code is byte-identical on
+`jit-sljit-x86_64` in both modes (D35 lists), so its speed cannot change; the runs confirm it.
+Conditions: a fresh container, Intel Xeon @ 2.10 GHz, 4 vCPU, CPython 3.13.18, nothing else
+running (load average about 1), `taskset -c 2`. The base runs from a `git worktree` of cf73d2e
+with its own `tests/sljit` and `src/` (`bench_compare.py` takes `src/` only) and the same
+`libwaboros_sljit.so` (`native/` unchanged).
+
+CoreMark (`tools/run_coremark_jit.py poc/in/core.wasm --target jit-sljit-x86_64`), 5 rounds, base
+then new in each round, every run validated; median (min–max), it/s:
+
+| mode | base | `lower.py` | paired median |
+|---|---|---|---|
+| explicit | 15 014 (14 623–15 223) | 14 977 (14 387–15 542) | −0.4 % |
+| guard | 17 230 (17 043–17 756) | 17 039 (16 787–17 689) | −1.5 % |
+
+Identical code, so these differences are run-to-run noise (single runs vary by up to 6 %).
+
+Compile time: `TARGETS["jit-sljit-x86_64"]().compile` of CoreMark, median of 10 compiles per
+process after one warm-up (scratch `ctime.py`), 10 rounds, order swapped each round; median
+(min–max), ms:
+
+| mode | base | `lower.py` | paired median | slower in |
+|---|---|---|---|---|
+| explicit | 37.7 (36.4–65.4) | 38.4 (37.1–40.0) | +3.0 % | 7 of 10 |
+| guard | 35.5 (34.9–40.8) | 35.6 (35.4–38.6) | −0.2 % | 5 of 10 |
+
+Within S0011's compile-time bound of +5 %. Explicit mode pays a few Python calls more per access
+(`lower.bounds` through the `ll_*` methods instead of one inline method); guard mode checks
+little.
