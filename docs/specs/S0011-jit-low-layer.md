@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D24, D26, D35, D39, D44, D45, D47, R3, S0004, S0006, S0007, S0009]
 owner: maintainer
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # S0011 JIT low layer: wasm memory semantics written once over per-architecture operations
@@ -73,10 +73,8 @@ the shared core calls in one pass. The low layer sits **below** them, inside the
 D39 boundary. It is never serialized and never appears in the artifact. When item 6 enumerates the
 LIR operation names, the `ll_*` names and their condition names (D39's `gt_u`, `lt_u`, `ge_u`) go
 into the same list as a second, lower section. That list is the one a C or Zig micro-compiler ports
-as the per-architecture interface. Each `ll_*` op maps to one to three sljit calls (SLJIT-BACKEND.md):
-`ADD`, `ADD` with `SET_CARRY` plus a jump on carry, a compare and jump, and a memory operand. On
-sljit, `ll_fold` would always add the offset into the index, because sljit's two-register memory
-operand has no displacement.
+as the per-architecture interface. Each `ll_*` op maps to zero to four sljit calls: `jit-sljit`
+implements them (S0019 Q4; the table "On sljit" below).
 
 ## Design
 
@@ -232,6 +230,32 @@ General rules, for every op:
 
 Every row was built and checked: steps 1 and 2 in the package. The step-4 rows were checked in
 step 4 in the package: aarch64 byte-identical, x86-64 only the listed reorder.
+
+**On sljit** (`jit-sljit`, `tests/sljit/backend.py`; S0019 Q4, 2026-12-01). The third
+implementation, and the form the C core ports. Register ids are sljit's; a handle, an access and an
+element are sljit operands `(arg, argw)`. `IDX` = `SLJIT_R1`, `TMP` = `SLJIT_R2`; the bulk operands
+are `SLJIT_R0`, `SLJIT_R2`, `SLJIT_R1`. Memory 0's base is `SLJIT_S2`; every other base and every
+size is read from the context. Calls count sljit API calls.
+
+| op | sljit | calls |
+|---|---|---|
+| `ll_mem` | `(SLJIT_S2, 0)` or `[ctx + 8·mem]`, and `[ctx + 8·mem + 8]` | 0 |
+| `ll_fault_next`, `ll_ctx_word` | the pending fault label; `[ctx + 8w]` | 0 |
+| `ll_jump` | `jump` | 1 |
+| `ll_index32` | `MOV_U32 SLJIT_R1, reg/slot`; `Imm`: `MOV SLJIT_R1, v mod 2³²`; `AddK`: `ADD32 SLJIT_R1, id, k`. `ADD32` relies on x86-64 and aarch64 zeroing the upper half; sljit leaves it undefined, so a C core on an ISA that sign-extends 32-bit results (riscv64) needs `MOV_U32` after it (DECISIONS.md, the 2026-11-24 note on riscv64 under D73; S0016, "sljit: 32-bit operations") | 1 |
+| `ll_index64` | a `Reg` itself; a `Slot`: `MOV SLJIT_R1, [slot]` | 0-1 |
+| `ll_fold` | `(r, 0)` for offset 0, else `ADD SLJIT_R1, r, off`, giving `(SLJIT_R1, 0)`: always into the index, since sljit's two-register operand has no displacement | 0-1 |
+| `ll_add` | `ADD dst, src, k` (`src` a register or a context word) | 1 |
+| `ll_add_jc` | `MOV SLJIT_R2, k`; `ADD\|SET_CARRY SLJIT_R2, r, SLJIT_R2`; `jump CARRY`. `k` through a register: sljit may turn an add of a negative immediate into a sub, which inverts the carry | 3 |
+| `ll_jcmp` | `cmp` (`sljit_emit_cmp`, fused compare and jump) | 1 |
+| `ll_jcmp_imm` | `cmp x, v` for `v < 2³¹`; else `MOV SLJIT_R2, v` and `cmp x, SLJIT_R2` (unsigned, so no negative immediate) | 1-2 |
+| `ll_access` | no index: `[SLJIT_S2 + disp]` for `disp < 2³¹` (not on aarch64 with a fault point pending: the access must be one instruction), else `MOV SLJIT_R1, disp`; then `[SLJIT_S2 + r]`, or `ADD SLJIT_R1, r, base` and `[SLJIT_R1]` for a base in a context word | 0-2 |
+| `ll_check_sum` | `ADD[\|SET_CARRY] r, r, n`; [`jump CARRY`]; `cmp GREATER r, limit`; `SUB r, r, n` (no free register: `r` restored) | 3-4 |
+| `ll_index` | `MOV`/`MOV_U32 SLJIT_R1, …`, or the masked constant | 1 |
+| `ll_element` | `MOV SLJIT_R2, [ctx + 8w]`, giving `[SLJIT_R2 + SLJIT_R1 << 3]` | 1 |
+| `ll_three` | `SLJIT_R2 = y`, `SLJIT_R1 = z`, `SLJIT_R0 = x` (`SLJIT_R0` may hold an operand, so last; a 32-bit `SLJIT_R0` is zero-extended in place) | 2-4 |
+| `ll_addr` | `ADD r, r, base` | 1 |
+| `ll_elem_addr` | `MSHL r, r, 3`; `ADD r, r, [ctx + 8w]` | 2 |
 
 ### Fault points (S0006, D45)
 Unchanged. `ll_fault_next` records the pending point. The caller (`load`, `store`, `simd`) calls
@@ -560,3 +584,10 @@ A step that needs more than its size stops and reports. **Docs per step** (STAND
 * 2026-11-30: the conditions the shared layer passes to `ll_jcmp` and `ll_jcmp_imm` are members of
   `lir.Cond` instead of strings ([S0019](S0019-lir-vocabulary.md) step 1); the code is unchanged
   (D35 lists identical on both targets in both modes).
+* 2026-12-01: `jit-sljit` implements the low layer ([S0019](S0019-lir-vocabulary.md) Q4): its own
+  bounds, end and element checks are gone, and its plug points call `lower.py` as the two
+  hand-written backends do (the table "On sljit"). `jit-x86_64` and `jit-aarch64` are unchanged
+  (D35 lists identical). On `jit-sljit-x86_64` CoreMark is byte-identical and 274 of 2 527 spec
+  modules change, in both modes, each one using an i64 access with an index in a register or
+  slot, `memory.fill` on memory 0, `memory.copy`, or `call_indirect`. `test_low_layer.py`'s
+  behaviour tests also run on `jit-sljit`.

@@ -2,7 +2,7 @@
 title: Decisions
 kind: log
 status: current
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Decisions
@@ -990,6 +990,9 @@ reorder. Compile time is within the +5 % bound (S0011). The trap code stays at e
 plug point, which creates the stub, so the shared layer never sees a frame (S0011 Q5).
 `WABOROS_JIT_TWOLEVEL` and the per-backend bodies are removed (Q3). GC is to be written on this
 layer.
+
+Note (2026-12-01, S0019 Q4): `jit-sljit` (`tests/sljit/backend.py`) implements the same low layer,
+so the rules exist once for all three backends; its mapping is S0011's table "On sljit".
 
 ### D54. Runtime modules written in wasm ship as source and bytes, tied by a test
 Status: accepted (maintainer, 2026-11-10) · Date: 2026-11-10 · Supersedes: — · Evidence: S0013 Q4 (revised 2026-11-10); the review of 2026-11-10 and the proposal GC-COLLECTOR-WAT

@@ -2,7 +2,7 @@
 title: sljit as a backend for the long tail - our core over sljit, as a micro-compiler
 kind: reference
 status: draft
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # sljit as a backend for the long tail: our core over sljit, as a micro-compiler
@@ -90,8 +90,9 @@ translation unit under `native/` (sljit is an unmodified submodule); `SLJIT_CONF
 native frame of at most about 768 bytes before the first `NSTACK_LIMIT` check (the backend refuses
 above it), on aarch64 custom `bti jc` words (stubs, bodies, `tail_switch`; `bti c` on the bridge),
 and one configuration for every OS. Its internal register map stays its own (D70): sljit keeps
-`ctx` in S0, which the boundary preserves. The backend is `tests/sljit/` (development only, never
-in the package); the build is `native/`'s CMake alone. A sljit micro-compiler in C (D68) is not
+`ctx` in S0, which the boundary preserves. Its bounds, end and element checks are `lower.py`'s,
+over its own low layer (S0011's table "On sljit"; S0019 Q4, D53). The backend is `tests/sljit/`
+(development only, never in the package); the build is `native/`'s CMake alone. A sljit micro-compiler in C (D68) is not
 built yet.
 *(The PoC's `waboros_sljit.py` under `poc/sljit/sljit-be/` is the starting point, not the current
 structure: it predates S0014 and S0015 and runs at its base commit only.)*

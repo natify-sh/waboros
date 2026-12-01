@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Testing
@@ -188,6 +188,13 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   one and covers its family exactly; `SWAP` and `NEGATE` are involutions with the right meaning,
   and each backend's condition codes negate in its ISA's inverse pairs; `CONV` agrees with the
   validator's types and the wasm names. Code identity itself is shown by the D35 lists.
+* **The low layer** (S0011, D53): `tests/jit/test_low_layer.py` runs every path of the bounds,
+  end and element checks (`jit/common/lower.py`) at the edges of each immediate range of the
+  contract, in both bounds modes, against `pyc`'s outcomes. The behaviour tests run on the
+  machine's JIT and, where `native/` is built, on its `jit-sljit-<arch>` (S0019 Q4), which
+  implements the same `ll_*` operations. In CI the `arm64` job builds `native/` and runs
+  `tests/jit`, so `jit-sljit-aarch64` is covered there; the `sljit` job runs this file for
+  `jit-sljit-x86_64` in both bounds modes.
 * **The GC switches** (both JITs, S0013 step 5.3, D61; read when a store's heap is created, so a
   test sets them with `monkeypatch.setenv` before instantiating): `WABOROS_JIT_GC_STRESS=1` makes
   every allocation that may collect (in wasm code and the array services; never instantiation)
