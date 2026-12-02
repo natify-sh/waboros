@@ -282,6 +282,7 @@ tests, a `reviewer` after steps 4, 6 and 10.
      and contradicts `static inline` (D68 marker).
    * Recommendation: (a), one `.wasm` per architecture, statically linked; revisit (c) only when
      riscv64 makes a third copy of the core measurable.
+   * **Answer (maintainer, 2026-12-02): (a).**
 2. **sljit generating for a non-host architecture, inside wasm.** Found in the pinned sljit
    (`native/third_party/sljit`, 39c508d): the target is a build-time macro, `SLJIT_CONFIG_<ARCH>`
    (`sljitConfigCPU.h`); set explicitly instead of `SLJIT_CONFIG_AUTO` it is independent of the
