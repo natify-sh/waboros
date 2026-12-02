@@ -2,7 +2,7 @@
 title: The micro-compiler - our JIT core in C over sljit, built to wasm and natively
 kind: spec
 id: S0020
-status: draft
+status: approved
 superseded_by:
 related: [D17, D23, D26, D35, D36, D39, D48, D54, D59, D60, D66, D67, D68, D70, D71, D73, D74, D75, R3, R4, S0011, S0014, S0015, S0016, S0017, S0019]
 owner: maintainer
@@ -338,10 +338,12 @@ tests, a `reviewer` after steps 4, 6 and 10.
    `jit-micro-<arch>` or another token, and how a C build writes `<version>`. Recommendation: the
    token above, a CMake-supplied version plus a digest over `native/micro/` and the sljit pin, as
    the Python `compiler_string` folds `digest_sources()` (S0016).
+   * **Answer (maintainer, 2026-12-02): as recommended.**
 7. **The step plan** above: its order, and whether SIMD (step 5) and GC (step 6) are needed for
    the final freeze. The freeze needs the committed files and the spec suite through files to run,
    and those include SIMD and GC modules. Recommendation: the order above, all steps before the
    freeze; riscv64 after step 10.
+   * **Answer (maintainer, 2026-12-02): as recommended.**
 
 ## Docs this changes (on approval)
 ROADMAP.md "Next" (6) (c); DECISIONS.md (a decision recording the answers); MICRO-COMPILERS.md
@@ -351,3 +353,4 @@ BENCHMARKS.md (the measurements above).
 
 ## Changes
 * 2026-12-02: created (draft).
+* 2026-12-02: Q1-Q7 answered by the maintainer (under "Open questions"); approved.

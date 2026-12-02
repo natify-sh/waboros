@@ -31,4 +31,4 @@ lifecycle: [STANDARDS.md](../STANDARDS.md).
 | [S0017](S0017-c-reference-loader.md) | The C reference loader | approved | maintainer |
 | [S0018](S0018-python-public-api.md) | The public Python API (phase 6, part 1: the runtime API) | approved | maintainer |
 | [S0019](S0019-lir-vocabulary.md) | One LIR vocabulary: the operation names of D39 as one enumerated list | implemented | maintainer |
-| [S0020](S0020-c-micro-compiler.md) | The micro-compiler: our JIT core in C over sljit, built to wasm and natively | draft | maintainer |
+| [S0020](S0020-c-micro-compiler.md) | The micro-compiler: our JIT core in C over sljit, built to wasm and natively | approved | maintainer |
