@@ -324,6 +324,7 @@ tests, a `reviewer` after steps 4, 6 and 10.
    300 KB at `-Os`, sljit's 37-48 KB included) and per native object in the loader.
    * Recommendation: record sizes from step 0 on, set the ceiling after step 6 when the whole core
      exists; S0017's Open question 1 (no-compiler build) takes the native number.
+   * **Answer (maintainer, 2026-12-02): as recommended;** no ceiling until step 6.
 5. **The test oracle.** (a) Identical files to `jit-sljit-<arch>` (the same sljit calls in the
    same order give the same bytes); (b) behaviour only (D68), spec parity through files.
    * Costs: (a) is the strongest check and finds a port bug at its first differing function, but
