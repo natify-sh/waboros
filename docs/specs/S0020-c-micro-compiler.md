@@ -20,9 +20,8 @@ implementation is sljit. It takes wasm bytes and returns a thin v1 artifact file
 [ARTIFACT.md](../ARTIFACT.md)). `jit-sljit` ([S0016](S0016-sljit-on-the-boundary.md), D74) is the
 same design with the core still in Python: the micro-compiler is that core moved to C.
 
-This draft records what is already fixed and lays out what is not. Nothing here is approved; the
-open questions are the maintainer's ("Next" (6) (c): "discussed with the maintainer when it is
-reached, not planned now"). The final freeze of v1 waits on this spec (D73 markers of 2026-11-24).
+The spec records what was already fixed and the maintainer's answers to the open questions
+(approved 2026-12-02, D78). The final freeze of v1 waits on this spec (D73 markers of 2026-11-24).
 
 ## Fixed already (not reopened here)
 | fact | source |
