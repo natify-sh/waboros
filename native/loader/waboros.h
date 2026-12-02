@@ -1,5 +1,5 @@
 /* waboros C reference loader (S0017): the internal C API. Step 1: the reader; step 2: stores,
- * instantiation of modules without imports, calls (Linux). Decision 1: a test tool; no stability
+ * instantiation, calls (Linux); step 3a: linking, the libcalls, references at the API. Decision 1: a test tool; no stability
  * promise. */
 #ifndef WABOROS_H
 #define WABOROS_H
@@ -71,7 +71,8 @@ typedef struct {
 /* The engine outlives its stores, and a store its instances (freed with it). */
 int waboros_store_new(waboros_engine *, const waboros_store_config *, waboros_store **, waboros_error *);
 void waboros_store_free(waboros_store *);
-/* S0014 step 7 for a module without imports (`n` 0; imports: step 3). A trap in a segment or the
+/* S0014 step 7: `imports` in the module's import order, each an export of an instance of this store
+ * (host externs: step 3b), checked as runtime/link.py (WABOROS_E_LINK). A trap in a segment or the
  * start function: WABOROS_E_TRAP, the instance stays in the store and is not returned. */
 int waboros_instantiate(waboros_store *, waboros_module *, const waboros_extern *imports, size_t n,
                         waboros_instance **, waboros_error *);
@@ -81,6 +82,11 @@ int waboros_export(waboros_instance *, const char *name, size_t len, waboros_ext
 int waboros_call(waboros_store *, const waboros_extern *func, uint64_t *slots, size_t nslots, waboros_error *);
 int waboros_global_get(waboros_store *, const waboros_extern *, uint64_t *v /* 1 or 2 slots */);
 void waboros_store_interrupt(waboros_store *); /* any thread */
+/* References at the API (S0017 "C API"): a funcref is its record's address; a host value is the
+ * word (h << 2) | 2, one per `host` pointer, made here (0: NULL or no room, 2^30 - 1 per store);
+ * waboros_extern_host: the pointer of a live host word, else NULL. */
+uint64_t waboros_extern_word(waboros_store *, void *host);
+void *waboros_extern_host(waboros_store *, uint64_t word);
 
 #ifdef __cplusplus
 }

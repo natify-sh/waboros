@@ -22,8 +22,9 @@ from waboros.targets.jit.common import artifact as A
 
 NAME = "libwaboros_loader_shared.so"
 OK, NOT_OURS, REFUSED, NEEDS_COMPILER, E_INTERNAL = 0, 1, 2, 3, 16
-E_LINK, E_ARG, E_THREAD, E_TRAP, E_INTERRUPT, E_HOST, E_RESOURCE = 6, 8, 9, 10, 11, 13, 15
-EXTERN_FUNC, EXTERN_GLOBAL = 0, 3
+E_LINK, E_TYPE, E_ARG, E_THREAD, E_TRAP, E_INTERRUPT = 6, 7, 8, 9, 10, 11
+E_HOST, E_RESOURCE = 13, 15
+EXTERN_FUNC, EXTERN_TABLE, EXTERN_MEMORY, EXTERN_GLOBAL, EXTERN_TAG = range(5)
 
 
 def _library() -> Path | None:
@@ -99,6 +100,10 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_call.argtypes = [vp, xp, u64p, ctypes.c_size_t, ep]
     lib.waboros_global_get.argtypes = [vp, xp, u64p]
     lib.waboros_store_interrupt.argtypes = [vp]
+    lib.waboros_extern_word.argtypes = [vp, vp]
+    lib.waboros_extern_word.restype = ctypes.c_uint64
+    lib.waboros_extern_host.argtypes = [vp, ctypes.c_uint64]
+    lib.waboros_extern_host.restype = vp
     return lib
 
 
@@ -206,8 +211,8 @@ class CError(Exception):
 
 
 class Store:
-    """A `waboros_store` of `engine` (step 2): instantiate, export, call, global_get, interrupt.
-    Values are part-3 slots (a v128 takes two)."""
+    """A `waboros_store` of `engine`: instantiate (with imports: other instances' exports), export,
+    call, global_get, interrupt, host words. Values are part-3 slots (a v128 takes two)."""
 
     def __init__(self, engine: Engine) -> None:
         self.engine, self.lib = engine, engine.lib
@@ -215,10 +220,12 @@ class Store:
         if self.lib.waboros_store_new(engine.eng, None, ctypes.byref(self.st), ctypes.byref(err)):
             raise CError(err)
 
-    def instantiate(self, module: int) -> int:
+    def instantiate(self, module: int, imports: list[Extern] | None = None) -> int:
         inst, err = ctypes.c_void_p(), _Error()
+        ims = imports or []
+        arr = (Extern * max(len(ims), 1))(*ims)
         if self.lib.waboros_instantiate(
-            self.st, module, None, 0, ctypes.byref(inst), ctypes.byref(err)
+            self.st, module, arr, len(ims), ctypes.byref(inst), ctypes.byref(err)
         ):
             raise CError(err)
         return cast_int(inst.value)
@@ -238,6 +245,17 @@ class Store:
         v = (ctypes.c_uint64 * 2)()
         assert self.lib.waboros_global_get(self.st, ctypes.byref(g), v) == OK
         return v[0], v[1]
+
+    def extern_word(self, key: int) -> int:
+        """The host word of host value `key` (a non-zero number the caller chose)."""
+        w = self.lib.waboros_extern_word(self.st, key)
+        if not w:
+            raise MemoryError("too many host references in one store")
+        return w
+
+    def extern_host(self, word: int) -> int | None:
+        """The key of a live host word, else None."""
+        return self.lib.waboros_extern_host(self.st, word)
 
     def interrupt(self) -> None:
         self.lib.waboros_store_interrupt(self.st)

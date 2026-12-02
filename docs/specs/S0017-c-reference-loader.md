@@ -1246,3 +1246,30 @@ When approved and implemented:
   the shim's D34 hazard a documented deviation ("The harness"). Step 3 is split into 3a (linking, libcalls,
   references; the spec suite) and 3b (host functions, the runtime tests, ctest `loader_link` under ASan/UBSan),
   each followed by an independent reviewer ("Plan of steps").
+* 2026-12-02: step 3a done (Linux x86-64, explicit): linking in C as `link.py` (`instance.c` `link`: kind, store, the
+  exporter's declared type against the import's with `waboros_heap_sub`, now shared with the reader, address type,
+  the origin's size and declared maximum), memories and tables shared with their users' context words, imported
+  globals, tags and function records (an import's record is its origin's, D32), exported imports resolved to their
+  origin (A5), the six libcalls behind `dispatch` (memory.grow with the i64 move, table.grow, table.init, elem.drop,
+  memory.init, data.drop), every element segment's items at instantiation, host words (`waboros_extern_word`,
+  `waboros_extern_host`) and `waboros_call`'s reference checks (`WABOROS_E_TYPE`; `func_subtype` over the engine's
+  supertype ids); the reader keeps the import kinds and the tags' types. The shim resolves imports by name
+  (`spectest` is its module, A1) and maps `ExternRef`/`HostRef` to host words. `tests/cloader/step3.py`,
+  `step3.txt` (240 files) and `step3-xfail.txt` (66 commands: 15 "the GC heap: S0017 step 5", 51 following them, in
+  `bulk-memory/table_init`, `memory64/table_init64`, `instance`, `ref_null`, `type-rec`) replace step 2's;
+  `test_step3_files.py` checks them. Both engines: pass 63 269, fail 0, xfail 66, skip 1 230 (the oracle through
+  files: 63 335 passed); `spec_diff` both ways, both compilers, on the 235 files without an xfail entry: 0. ctest 9/9;
+  the ASan/UBSan build with GCC (this container's clang has no sanitizer runtime, LESSONS 171): ctest 5/5 and the
+  whole step-3 list through the instrumented library in the shim, the same numbers, no report. Size: C +554/-124
+  lines (budget about 750), Python +80/-38 (about 180).
+* 2026-12-02: step 3a review fixes: a declared maximum of 2^64 - 1 is a maximum (`Lim.has_max`; the reader had kept
+  "none" as ~0, so a table64 import with that maximum linked against an exporter without one, which `link.py`
+  refuses); `waboros_extern_word`, `waboros_extern_host` and `waboros_call`'s reference checks claim the store
+  first (another thread gets 0, NULL or `WABOROS_E_THREAD`); a grow rewrites every user's context words before it
+  unmaps the old reservation or frees the old elements (`_move`'s order; step 4's handler relies on it); the
+  resource messages print Python's numbers without wrap; `dispatch`'s branch for an import of another instance is
+  removed (its word is reached only through the module's host thunk, which no record names for such an import,
+  D32); `test_step3_files.py` accepts a follow-on on an instantiating or registering command only with an
+  unknown-import, no-current-module or missing-module reason. New: `tests/cloader/test_link.py` (C against Python:
+  the 2^64 - 1 maximum, an i64 memory moving with its data and its importer, a table grown through two instances)
+  and the other-thread cases in `test_store.py`.

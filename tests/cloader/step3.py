@@ -1,10 +1,11 @@
 # pyright: basic
-"""Writes tests/cloader/step2.txt (S0017 step 2's acceptance): the converted `.wast` files whose
-modules import nothing and need no GC heap (imports: step 3; the heap: step 5), among the
-directories `jit-x86_64` claims. A module is any command with a binary `.wasm` the runner
-instantiates (`module`, `assert_trap`/`assert_uninstantiable`/`assert_unlinkable` of a module).
+"""Writes tests/cloader/step3.txt (S0017 step 3's acceptance, A6): the converted `.wast` files of
+the directories `jit-x86_64` claims, without the files of `gc/` and `exceptions/` that have a module
+needing the GC heap (step 5). Files elsewhere with such a module stay: their heap commands are in
+`step3-xfail.txt`. A module is any command with a binary `.wasm` the runner instantiates (`module`,
+`assert_trap`/`assert_uninstantiable`/`assert_unlinkable` of a module).
 
-    uv run python -m tests.cloader.step2"""
+    uv run python -m tests.cloader.step3"""
 
 import json
 import os
@@ -17,7 +18,8 @@ from waboros.frontend.binary import parse
 from waboros.frontend.validate import validate
 from waboros.targets import base
 
-OUT = Path(__file__).with_name("step2.txt")
+OUT = Path(__file__).with_name("step3.txt")
+HEAP_DIRS = ("gc", "exceptions")  # files with a heap module there wait for step 5 whole
 MODULES = ("module", "assert_trap", "assert_uninstantiable", "assert_unlinkable")
 
 
@@ -28,7 +30,8 @@ def stems() -> list[str]:
     manifest = json.loads((fetch.CACHE_DIR / "manifest.json").read_text(encoding="utf-8"))
     out = []
     for stem in manifest["converted"]:
-        if not claimed("jit-x86_64", stem.rsplit("/", 1)[0] if "/" in stem else "core"):
+        directory = stem.rsplit("/", 1)[0] if "/" in stem else "core"
+        if not claimed("jit-x86_64", directory):
             continue
         commands = json.loads((json_dir / f"{stem}.json").read_text(encoding="utf-8"))["commands"]
         ok = True
@@ -37,11 +40,8 @@ def stems() -> list[str]:
             if c["type"] not in MODULES or not name.endswith(".wasm"):
                 continue
             m = parse((json_dir / stem / name).read_bytes())
-            if m["imports"]:
-                ok = False
-                break
             validate(m)
-            if cast(Any, target.compile(m)).layout.heap:
+            if directory in HEAP_DIRS and cast(Any, target.compile(m)).layout.heap:
                 ok = False
                 break
         if ok:

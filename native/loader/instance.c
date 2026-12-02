@@ -1,7 +1,7 @@
-/* Stores, instantiation and calls (S0017 step 2: modules without imports, Linux), after
- * targets/jit/common/instance.py (the oracle): `_StoreStacks`, `Instance`, `JitInstance.__init__`,
- * `Instance.call`, `native_budget`, `Memory`, `Table`, and runtime/store.py's one-thread rule.
- * Imports, the libcalls behind `dispatch`, references at the API: step 3; the GC heap: step 5. */
+/* Stores, instantiation, linking and calls (S0017 steps 2 and 3a, Linux), after
+ * targets/jit/common/instance.py (the oracle): `_StoreStacks`, `Instance`, `JitInstance.__init__`
+ * and its libcalls, `Instance.call`, `native_budget`, `Memory`, `Table`, runtime/link.py's import
+ * checks and runtime/store.py's one-thread rule. Host functions: step 3b; the GC heap: step 5. */
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,16 +27,43 @@
 #define S_INTERRUPT 12
 #define S_HOST 13
 #define S_EXCEPTION 14
+#define H_NOEXN (-12)
+#define H_NOFUNC (-13)
+#define H_NOEXTERN (-14)
+#define H_NONE (-15)
+#define H_FUNC (-16)
+#define H_EXTERN (-17)
+#define H_ANY (-18)
+#define H_EQ (-19)
+#define H_I31 (-20)
+#define H_EXN (-23)
 
+/* A memory or a table is shared by the instances that import it: a grow rewrites the words of
+ * every context bound to it (`Memory.users`, `Table.users`). Its defining instance owns it. */
+typedef struct {
+	waboros_instance *in;
+	uint32_t word;
+} User;
+typedef struct {
+	User *u;
+	size_t n, cap;
+} Users;
 typedef struct {
 	uint8_t *base;
-	uint64_t res, pages, max;
-	uint8_t a64;
+	uint64_t res, pages, max, declared; /* declared: the type's maximum (import checks), if has_max */
+	uint8_t a64, has_max;
+	Users users;
 } Mem;
 typedef struct {
 	uint64_t *buf;
-	uint64_t size, max, mask;
+	uint64_t size, cap, max, declared, mask;
+	uint8_t has_max;
+	Users users;
 } Tab;
+typedef struct { /* a function import's origin: a defined function of another instance */
+	waboros_instance *in;
+	uint32_t f;
+} Fn;
 
 struct waboros_store {
 	waboros_engine *eng;
@@ -52,16 +79,21 @@ struct waboros_store {
 	uint64_t stack_lo;
 	waboros_instance **inst;
 	size_t ninst, capinst;
+	void **hosts; /* host values: word (h << 2) | 2 is hosts[h - 1] (`_host_word`) */
+	size_t nhosts, caphosts;
 	char msg[200]; /* the text of the last status 13 */
 };
 
 struct waboros_instance {
 	waboros_store *store;
 	waboros_module *mod;
-	Mem *mems;
-	Tab *tabs;
+	Mem **mems; /* imports first; owned from nmimp on */
+	Tab **tabs;
 	uint64_t **gaddr;
-	uint32_t w_tab, w_glob, w_lib, w_sig, w_rec, w_tag, nwords;
+	Fn *fimp;
+	uint64_t **items, *nitems; /* each element segment's items (`self.elems`); dropped: 0 */
+	uint8_t *ddrop;            /* a data segment dropped (`self.datas[i] = b""`) */
+	uint32_t w_tab, w_glob, w_imp, w_lib, w_sig, w_rec, w_tag, nwords;
 	uint64_t ctx[]; /* the context, last: dispatch finds its instance by offsetof */
 };
 
@@ -119,11 +151,26 @@ int waboros_store_new(waboros_engine *g, const waboros_store_config *c, waboros_
 static void inst_free(waboros_instance *in) {
 	waboros_module *m = in->mod;
 	uint32_t i;
-	for (i = 0; in->mems && i < m->nmems; i++) os_unmap(in->mems[i].base, in->mems[i].res);
-	for (i = 0; in->tabs && i < m->ntables; i++) free(in->tabs[i].buf);
+	for (i = m->nmimp; in->mems && i < m->nmems; i++)
+		if (in->mems[i]) {
+			if (in->mems[i]->base) os_unmap(in->mems[i]->base, in->mems[i]->res);
+			free(in->mems[i]->users.u);
+			free(in->mems[i]);
+		}
+	for (i = m->ntimp; in->tabs && i < m->ntables; i++)
+		if (in->tabs[i]) {
+			free(in->tabs[i]->buf);
+			free(in->tabs[i]->users.u);
+			free(in->tabs[i]);
+		}
+	for (i = 0; in->items && i < m->nelems; i++) free(in->items[i]);
 	free(in->mems);
 	free(in->tabs);
 	free(in->gaddr);
+	free(in->fimp);
+	free(in->items);
+	free(in->nitems);
+	free(in->ddrop);
 	os_lock(m->eng->lock);
 	waboros_module_unref(m);
 	os_unlock(m->eng->lock);
@@ -135,6 +182,7 @@ void waboros_store_free(waboros_store *s) {
 	if (!s) return;
 	for (i = 0; i < s->ninst; i++) inst_free(s->inst[i]);
 	free(s->inst);
+	free(s->hosts);
 	os_unmap(s->vstack, s->vbytes);
 	os_lock_free(s->lock);
 	free(s);
@@ -148,11 +196,14 @@ void waboros_store_interrupt(waboros_store *s) { /* any thread: an aligned 64-bi
 }
 
 /* ---------------------------------------------------------------- ids (per engine, from 1) */
+/* `type_id`: equal for equivalent types of every module of the engine; its declared supertype's id
+ * is kept for `func_subtype` (0: out of memory) */
 static uint64_t type_id(waboros_module *m, uint32_t ti) {
 	waboros_engine *g = m->eng;
 	const uint8_t *k = m->b + m->keys_at + 32 * (uint64_t)ti;
-	uint64_t id = 0;
+	uint64_t id = 0, sup = 0;
 	size_t i;
+	if (m->ty[ti].super >= 0 && !(sup = type_id(m, (uint32_t)m->ty[ti].super))) return 0;
 	os_lock(g->lock);
 	for (i = 0; i < g->nkeys && !id; i++)
 		if (!memcmp(g->keys[i], k, 32)) id = i + 1;
@@ -160,13 +211,16 @@ static uint64_t type_id(waboros_module *m, uint32_t ti) {
 		if (g->nkeys == g->capkeys) {
 			size_t cap = g->capkeys ? 2 * g->capkeys : 64;
 			uint8_t(*q)[32] = (uint8_t(*)[32])realloc(g->keys, cap * 32);
-			if (!q) {
+			uint64_t *u = q ? (uint64_t *)realloc(g->supers, cap * 8) : NULL;
+			if (q) g->keys = q;
+			if (!u) {
 				os_unlock(g->lock);
 				return 0;
 			}
-			g->keys = q;
+			g->supers = u;
 			g->capkeys = cap;
 		}
+		g->supers[g->nkeys] = sup;
 		memcpy(g->keys[g->nkeys++], k, 32);
 		id = g->nkeys;
 	}
@@ -340,58 +394,428 @@ out:
 	return code;
 }
 
-int waboros_call(waboros_store *s, const waboros_extern *fn, uint64_t *slots, size_t nslots, waboros_error *e) {
-	memset(e, 0, sizeof *e);
-	if (!fn || fn->kind != WABOROS_EXTERN_FUNC || !fn->inst || fn->inst->store != s || fn->index >= fn->inst->mod->nfuncs)
-		return fail(e, WABOROS_E_ARG, "not a function of this store");
-	return call_func(s, fn->inst, fn->index, slots, nslots, e);
+/* a function import's origin (resolved at instantiation: one step) */
+static Fn origin(waboros_instance *in, uint32_t f) {
+	Fn o;
+	o.in = in;
+	o.f = f;
+	if (f < in->mod->nfimp) o = in->fimp[f];
+	return o;
 }
 
-/* ---------------------------------------------------------------- host calls (D75), step 2 */
-/* Every libcall word holds this function ("Host calls (D75)"). Step 2 has no service yet: the word
- * is checked, and the call fails with status 13 (the libcalls are step 3). */
-static int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
-	waboros_instance *in = (waboros_instance *)(void *)((uint8_t *)ctx - offsetof(waboros_instance, ctx));
-	static const char *const NAME[LIBCALLS] = {"memory.grow", "table.grow", "table.init", "elem.drop", "memory.init", "data.drop"};
-	waboros_store *s = in->store;
-	(void)slots;
-	if (word >= in->w_lib && word < in->w_lib + LIBCALLS && ctx[word] == (uint64_t)(uintptr_t)dispatch) {
-		char *p = s->msg;
-		waboros_cpy(p, sizeof s->msg, "runtime service ");
-		waboros_cpy(p + strlen(p), sizeof s->msg - strlen(p), NAME[word - in->w_lib]);
-		waboros_cpy(p + strlen(p), sizeof s->msg - strlen(p), " not implemented (S0017 step 3)");
-	} else {
-		waboros_cpy(s->msg, sizeof s->msg, "host call with an invalid word");
+/* ---------------------------------------------------------------- references at the API */
+/* both under the one-thread rule: another thread gets 0 / NULL and changes nothing */
+uint64_t waboros_extern_word(waboros_store *s, void *host) { /* `_host_word`: one number per value */
+	size_t i;
+	uint64_t w = 0;
+	int took;
+	if (!host || !claim(s, &took)) return 0;
+	for (i = 0; i < s->nhosts && !w; i++)
+		if (s->hosts[i] == host) w = (uint64_t)(i + 1) << 2 | 2;
+	if (!w && s->nhosts < ((size_t)1 << 30) - 1) { /* a host word fits a 4-byte field */
+		if (s->nhosts == s->caphosts) {
+			size_t cap = s->caphosts ? 2 * s->caphosts : 16;
+			void **q = (void **)realloc(s->hosts, cap * sizeof *q);
+			if (q) {
+				s->hosts = q;
+				s->caphosts = cap;
+			}
+		}
+		if (s->nhosts < s->caphosts) {
+			s->hosts[s->nhosts++] = host;
+			w = (uint64_t)s->nhosts << 2 | 2;
+		}
 	}
-	ctx[W_HOST_ERROR] = S_HOST; /* the last action (D34) */
+	release(s, took);
+	return w;
+}
+
+static void *host_of(waboros_store *s, uint64_t w) { /* the owner's thread */
+	uint64_t h = w >> 2;
+	return (w & 3) == 2 && h >= 1 && h <= s->nhosts ? s->hosts[h - 1] : NULL;
+}
+
+void *waboros_extern_host(waboros_store *s, uint64_t w) {
+	void *p;
+	int took;
+	if (!claim(s, &took)) return NULL;
+	p = host_of(s, w);
+	release(s, took);
+	return p;
+}
+
+static int is_record(waboros_store *s, uint64_t v) { /* a function record of an instance of the store */
+	size_t i;
+	for (i = 0; i < s->ninst; i++) {
+		waboros_instance *in = s->inst[i];
+		uint64_t lo = addr(&in->ctx[in->w_rec]), n = RECORD * 8 * (uint64_t)in->mod->nrecs;
+		if (v >= lo && v - lo < n && (v - lo) % (RECORD * 8) == 0) return 1;
+	}
 	return 0;
 }
 
+static int func_subtype(waboros_engine *g, uint64_t q, uint64_t t) { /* instance.py `func_subtype` */
+	int ok = 0;
+	os_lock(g->lock);
+	while (q && q <= g->nkeys && !ok) {
+		ok = q == t;
+		q = g->supers[q - 1];
+	}
+	os_unlock(g->lock);
+	return ok;
+}
+
+/* `_StoreStacks.to_raw`'s check of a reference value `v` for type `t` of module `m` (no GC handle
+ * before step 5) */
+static int ref_ok(waboros_store *s, waboros_module *m, VT t, uint64_t v) {
+	int32_t h = t.heap;
+	int func = h >= 0 ? m->ty[h].kind == 0 : h == H_FUNC || h == H_NOFUNC;
+	if (!v) return t.nullable;
+	if (h == H_NOFUNC || h == H_NOEXTERN || h == H_NONE || h == H_NOEXN) return 0;
+	if (h == H_EXTERN) return host_of(s, v) != NULL;
+	if (h == H_EXN) return 0;
+	if (func) {
+		if (!is_record(s, v)) return 0;
+		return h < 0 || func_subtype(m->eng, ((const uint64_t *)(uintptr_t)v)[1], type_id(m, (uint32_t)h));
+	}
+	if ((v & 3) == 2) return h == H_ANY && host_of(s, v) != NULL;
+	if (v & 1) return (h == H_ANY || h == H_EQ || h == H_I31) && v <= M32;
+	return 0;
+}
+
+int waboros_call(waboros_store *s, const waboros_extern *fn, uint64_t *slots, size_t nslots, waboros_error *e) {
+	Fn o;
+	const Ty *t;
+	uint32_t i, k = 0;
+	int took, code = WABOROS_OK;
+	memset(e, 0, sizeof *e);
+	if (!fn || fn->kind != WABOROS_EXTERN_FUNC || !fn->inst || fn->inst->store != s || fn->index >= fn->inst->mod->nfuncs)
+		return fail(e, WABOROS_E_ARG, "not a function of this store");
+	if (!claim(s, &took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
+	o = origin(fn->inst, fn->index); /* the checks read the store: after the claim */
+	t = &o.in->mod->ty[o.in->mod->ftidx[o.f]];
+	if (nslots < slots_of(t->v, t->np)) code = fail(e, WABOROS_E_ARG, "fewer slots than the arguments or the results");
+	for (i = 0; i < t->np && !code; k += t->v[i].k == V128 ? 2 : 1, i++) /* every reference before anything runs */
+		if (t->v[i].k == 0 && !ref_ok(s, o.in->mod, t->v[i], slots[k]))
+			code = fail(e, WABOROS_E_TYPE, "a reference argument does not match its parameter's type");
+	if (!code) code = call_func(s, o.in, o.f, slots, nslots, e);
+	release(s, took); /* no effect once an entry has recorded the owner */
+	return code;
+}
+
+/* ---------------------------------------------------------------- memories and tables */
+static int users_add(Users *u, waboros_instance *in, uint32_t word) {
+	if (u->n == u->cap) {
+		size_t cap = u->cap ? 2 * u->cap : 4;
+		User *q = (User *)realloc(u->u, cap * sizeof *q);
+		if (!q) return -1;
+		u->u = q;
+		u->cap = cap;
+	}
+	u->u[u->n].in = in;
+	u->u[u->n++].word = word;
+	return 0;
+}
+static void mem_words(Mem *me) { /* the base first: no context keeps a stale base under a larger size */
+	size_t i;
+	for (i = 0; i < me->users.n; i++) {
+		uint64_t *c = me->users.u[i].in->ctx + me->users.u[i].word;
+		c[0] = addr(me->base);
+		c[1] = me->pages << 16;
+	}
+}
+static void tab_words(Tab *t) {
+	size_t i;
+	for (i = 0; i < t->users.n; i++) {
+		uint64_t *c = t->users.u[i].in->ctx + t->users.u[i].word;
+		c[0] = addr(t->buf);
+		c[1] = t->size;
+	}
+}
+static int is_zero(const uint8_t *p, uint64_t n) {
+	uint64_t i;
+	for (i = 0; i < n; i++)
+		if (p[i]) return 0;
+	return 1;
+}
+
+/* `Memory.grow`: the old size in pages or ~0; an i64 memory moves when the grow does not fit its
+ * reservation (`_move`: a new reservation, the written pages copied, every context rewritten) */
+static uint64_t mem_grow(Mem *me, uint64_t delta) {
+	uint64_t old = me->pages, nb, size, p;
+	uint8_t *base;
+	if (old > me->max || delta > me->max - old) return (uint64_t)-1;
+	nb = (old + delta) << 16;
+	if (!me->a64 || nb <= me->res - TAIL64) {
+		if (os_commit(me->base, nb)) return (uint64_t)-1;
+		me->pages = old + delta;
+		mem_words(me);
+		return old;
+	}
+	if (nb > (uint64_t)-1 - GROWTH64 - TAIL64) return (uint64_t)-1;
+	size = nb + GROWTH64 + TAIL64;
+	base = (uint8_t *)os_reserve(size);
+	if (!base) return (uint64_t)-1;
+	if (os_commit(base, nb)) {
+		os_unmap(base, size);
+		return (uint64_t)-1;
+	}
+	for (p = 0; p < old << 16; p += 1 << 16) /* a never-written page costs no memory here */
+		if (!is_zero(me->base + p, 1 << 16)) memcpy(base + p, me->base + p, 1 << 16);
+	{ /* every context names the new reservation before the old one goes (`_move`) */
+		uint8_t *prev = me->base;
+		uint64_t prev_n = me->res;
+		me->base = base;
+		me->res = size;
+		me->pages = old + delta;
+		mem_words(me);
+		os_unmap(prev, prev_n);
+	}
+	return old;
+}
+
+/* `Table.grow`: the old size or the mask (-1 at the table's width); `*oom` when the elements cannot
+ * be reallocated (a host error, as Python's MemoryError) */
+static uint64_t tab_grow(Tab *t, uint64_t delta, uint64_t init, int *oom) {
+	uint64_t old = t->size, k, *prev = NULL;
+	if (old > t->max || delta > t->max - old) return t->mask;
+	if (old + delta > t->cap) {
+		uint64_t cap = old + delta > 2 * t->cap ? old + delta : 2 * t->cap;
+		uint64_t *b = (uint64_t *)calloc((size_t)cap, 8);
+		if (!b) {
+			*oom = 1;
+			return 0;
+		}
+		memcpy(b, t->buf, 8 * (size_t)old);
+		prev = t->buf;
+		t->buf = b;
+		t->cap = cap;
+	}
+	for (k = old; k < old + delta; k++) t->buf[k] = init;
+	t->size = old + delta;
+	tab_words(t); /* every context names the new elements before the old ones go */
+	free(prev);
+	return old;
+}
+
+/* ---------------------------------------------------------------- the libcalls (D72) */
+/* The runtime services in the slots as the compiler wrote them, immediates after the operands
+ * (ARTIFACT.md part 3): JitInstance's _table_grow ... _data_drop. The status: 0 or a trap code. */
+static int32_t libcall(waboros_instance *in, uint32_t j, uint64_t *a) {
+	waboros_module *m = in->mod;
+	waboros_store *s = in->store;
+	int many = m->nmems > 1, oom = 0;
+	if (j == 0 || j == 4) { /* memory.grow [delta, mem], memory.init [d, s, n, seg, mem] */
+		uint64_t mi = j == 0 ? (many ? a[1] : 0) : (many ? a[4] : 0);
+		Mem *me;
+		if (mi >= m->nmems || (j == 4 && a[3] >= m->ndatas)) goto bad;
+		me = in->mems[mi];
+		if (j == 0) {
+			uint64_t r = mem_grow(me, a[0]);
+			a[0] = me->a64 ? r : r & M32;
+		} else {
+			const Data *d = &m->datas[a[3]];
+			uint64_t len = in->ddrop[a[3]] ? 0 : d->len, size = me->pages << 16;
+			if (a[2] > len || a[1] > len - a[2] || a[2] > size || a[0] > size - a[2]) return 2;
+			memcpy(me->base + a[0], m->b + d->at + a[1], (size_t)a[2]);
+		}
+		return 0;
+	}
+	if (j == 1 || j == 2) { /* table.grow [init, delta, t], table.init [d, s, n, seg, t] */
+		uint64_t ti = j == 1 ? a[2] : a[4];
+		Tab *t;
+		if (ti >= m->ntables || (j == 2 && a[3] >= m->nelems)) goto bad;
+		t = in->tabs[ti];
+		if (j == 1) {
+			a[0] = tab_grow(t, a[1], a[0], &oom);
+			if (oom) {
+				waboros_cpy(s->msg, sizeof s->msg, "out of memory (table.grow)");
+				return S_HOST;
+			}
+		} else {
+			uint64_t len = in->nitems[a[3]];
+			if (a[2] > len || a[1] > len - a[2] || a[2] > t->size || a[0] > t->size - a[2]) return 9;
+			memcpy(t->buf + a[0], in->items[a[3]] + a[1], 8 * (size_t)a[2]);
+		}
+		return 0;
+	}
+	if (j == 3 && a[0] < m->nelems) { /* elem.drop [seg] */
+		in->nitems[a[0]] = 0;
+		return 0;
+	}
+	if (j == 5 && a[0] < m->ndatas) { /* data.drop [seg] */
+		in->ddrop[a[0]] = 1;
+		return 0;
+	}
+bad:
+	waboros_cpy(s->msg, sizeof s->msg, "JIT code called a runtime service this instance does not provide");
+	return S_HOST;
+}
+
+/* ---------------------------------------------------------------- host calls (D75) */
+/* Every import and libcall word holds this function ("Host calls (D75)"). The nested-entry rule:
+ * an entry during the call starts above its slots. The status is written last (D34). An import
+ * word is reached only through the module's host thunk, which the import's record names only for
+ * a host function (step 3b): an import from another instance has the origin's record and is called
+ * through it (D32), so its word is never called; reached anyway, it gets "invalid word". */
+static int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
+	static const uint8_t N[LIBCALLS] = {1, 3, 5, 1, 4, 1}; /* max(arguments, results) */
+	waboros_instance *in = (waboros_instance *)(void *)((uint8_t *)ctx - offsetof(waboros_instance, ctx));
+	waboros_store *s = in->store;
+	waboros_module *m = in->mod;
+	uint64_t saved = s->vsp;
+	int32_t st = S_HOST;
+	int mine = word < in->nwords && ctx[word] == (uint64_t)(uintptr_t)dispatch; /* a corrupt word reads nothing */
+	if (mine && word >= in->w_lib && word < in->w_lib + LIBCALLS) {
+		uint32_t j = word - in->w_lib;
+		s->vsp = addr(slots) + 8 * (uint64_t)(N[j] + ((j == 0 || j == 4) && m->nmems > 1));
+		st = libcall(in, j, slots);
+	} else {
+		waboros_cpy(s->msg, sizeof s->msg, "host call with an invalid word");
+	}
+	s->vsp = saved;
+	ctx[W_HOST_ERROR] = (uint64_t)(uint32_t)st; /* the last action (D34) */
+	return 0;
+}
+
+/* ---------------------------------------------------------------- linking (runtime/link.py) */
+static const uint8_t *keys(const waboros_module *m) { return m->b + m->keys_at; }
+static int vt_eq(const waboros_module *a, VT x, const waboros_module *b, VT y) { /* valtype_key */
+	if (x.k != y.k) return 0;
+	if (x.k) return 1;
+	if (x.nullable != y.nullable) return 0;
+	if (x.heap < 0 || y.heap < 0) return x.heap == y.heap;
+	return !memcmp(keys(a) + 32 * (uint64_t)x.heap, keys(b) + 32 * (uint64_t)y.heap, 32);
+}
+static int vt_fits(const waboros_module *a, VT x, const waboros_module *b, VT y) { /* types.match */
+	if (x.k || y.k) return x.k == y.k;
+	if (x.nullable && !y.nullable) return 0;
+	return waboros_heap_sub(a->ty, keys(a), x.heap, b->ty, keys(b), y.heap);
+}
+/* imports in order: the kind, the store, then the exporter's declared type against the import's
+ * (a function: a subtype; a global: covariant when immutable, equal when mutable; a table: equal),
+ * the address type, and the origin's current size and declared maximum against the limits */
+static int link(waboros_store *s, waboros_module *m, const waboros_extern *im, waboros_error *e) {
+	uint32_t i, n[5] = {0, 0, 0, 0, 0};
+	for (i = 0; i < m->nimports; i++) {
+		uint32_t k = m->ikind[i], j = n[k]++, xi = im[i].index;
+		waboros_instance *src = im[i].inst;
+		const waboros_module *sm;
+		const Lim *l;
+		uint32_t count[5];
+		int ok;
+		if (!src) return fail(e, WABOROS_E_LINK, "host externs: S0017 step 3b");
+		if (src->store != s) return fail(e, WABOROS_E_LINK, "an import of another store");
+		sm = src->mod;
+		count[0] = sm->nfuncs, count[1] = sm->ntables, count[2] = sm->nmems, count[3] = sm->nglobals, count[4] = sm->ntags;
+		if (im[i].kind != k || xi >= count[k]) return fail(e, WABOROS_E_LINK, "incompatible import type");
+		if (k == WABOROS_EXTERN_FUNC) {
+			ok = waboros_heap_sub(sm->ty, keys(sm), (int32_t)sm->ftidx[xi], m->ty, keys(m), (int32_t)m->ftidx[j]);
+		} else if (k == WABOROS_EXTERN_TABLE) {
+			const Tab *t = src->tabs[xi];
+			l = &m->tlim[j];
+			ok = vt_eq(sm, sm->ttype[xi], m, m->ttype[j]) && sm->tlim[xi].a64 == l->a64 && t->size >= l->min &&
+			     (!l->has_max || (t->has_max && t->declared <= l->max));
+		} else if (k == WABOROS_EXTERN_MEMORY) {
+			const Mem *me = src->mems[xi];
+			l = &m->mlim[j];
+			ok = sm->mlim[xi].a64 == l->a64 && me->pages >= l->min &&
+			     (!l->has_max || (me->has_max && me->declared <= l->max));
+		} else if (k == WABOROS_EXTERN_GLOBAL) {
+			VT g = sm->gtype[xi], w = m->gtype[j];
+			ok = g.mut == w.mut && (g.mut ? vt_eq(sm, g, m, w) : vt_fits(sm, g, m, w));
+		} else {
+			ok = !memcmp(keys(sm) + 32 * (uint64_t)sm->tagty[xi], keys(m) + 32 * (uint64_t)m->tagty[j], 32);
+		}
+		if (!ok) return fail(e, WABOROS_E_LINK, "incompatible import type");
+	}
+	return WABOROS_OK;
+}
+
 /* ---------------------------------------------------------------- instantiation */
-static int mem_new(Mem *me, const Lim *l, waboros_error *e) {
-	uint64_t size;
+/* hi * 2^64 + lo in decimal: Python's numbers in a resource message never wrap (A12) */
+static void dec128(char *out, uint64_t hi, uint64_t lo) {
+	uint32_t w[4];
+	char d[48];
+	int n = 0, i;
+	w[0] = (uint32_t)(hi >> 32), w[1] = (uint32_t)hi, w[2] = (uint32_t)(lo >> 32), w[3] = (uint32_t)lo;
+	do { /* divide the four 32-bit limbs by 10, high first */
+		uint64_t r = 0;
+		for (i = 0; i < 4; i++) {
+			uint64_t x = r << 32 | w[i];
+			w[i] = (uint32_t)(x / 10);
+			r = x % 10;
+		}
+		d[n++] = (char)('0' + r);
+	} while (w[0] | w[1] | w[2] | w[3]);
+	for (i = 0; i < n; i++) out[i] = d[n - 1 - i];
+	out[n] = 0;
+}
+
+static int mem_new(Mem **out, const Lim *l, waboros_error *e) {
+	Mem *me = (Mem *)calloc(1, sizeof *me);
+	uint64_t size, hi = 0;
+	char t[96], num[48];
+	*out = me;
+	if (!me) return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	me->pages = l->min;
 	me->a64 = l->a64;
+	me->declared = l->max;
+	me->has_max = l->has_max;
 	if (!l->a64) {
 		size = RESERVATION;
 		me->max = l->max < MAX_PAGES ? l->max : MAX_PAGES;
 	} else {
 		uint64_t b = l->min << 16;
-		if (l->min > MAX_PAGES64) return fail(e, WABOROS_E_RESOURCE, "memory minimum size exceeds memory limits");
-		if (b > (uint64_t)-1 - GROWTH64 - TAIL64) return fail(e, WABOROS_E_RESOURCE, "failed to reserve the memory");
-		size = (b <= RESERVATION64 ? RESERVATION64 : b + GROWTH64) + TAIL64;
+		if (l->min > MAX_PAGES64) {
+			snprintf(t, sizeof t, "memory minimum size of %llu pages exceeds memory limits", (unsigned long long)l->min);
+			return fail(e, WABOROS_E_RESOURCE, t);
+		}
+		size = (b <= RESERVATION64 ? RESERVATION64 : b + GROWTH64) + TAIL64; /* wraps near 2^48 pages */
+		hi = b > RESERVATION64 && b > (uint64_t)-1 - GROWTH64 - TAIL64;
 		me->max = l->max < MAX_PAGES64 ? l->max : MAX_PAGES64;
 	}
-	me->base = (uint8_t *)os_reserve(size);
+	me->base = hi ? NULL : (uint8_t *)os_reserve(size);
 	if (me->base) me->res = size;
-	if (!me->base || os_commit(me->base, l->min << 16)) return fail(e, WABOROS_E_RESOURCE, "failed to reserve the memory");
+	if (!me->base || os_commit(me->base, l->min << 16)) {
+		dec128(num, hi, size);
+		snprintf(t, sizeof t, "failed to reserve %s bytes", num);
+		return fail(e, WABOROS_E_RESOURCE, t);
+	}
 	return 0;
 }
 
-static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in, waboros_error *e) {
+static int tab_new(Tab **out, const Lim *l, uint64_t init, waboros_error *e) {
+	Tab *t = (Tab *)calloc(1, sizeof *t);
+	uint64_t k;
+	char m[96], num[48];
+	*out = t;
+	if (!t) return fail(e, WABOROS_E_RESOURCE, "out of memory");
+	t->size = l->min;
+	t->declared = l->max;
+	t->has_max = l->has_max;
+	t->max = l->has_max ? l->max : M32;
+	if (t->max > TABLE_LIMIT) t->max = TABLE_LIMIT;
+	t->mask = l->a64 ? (uint64_t)-1 : M32;
+	t->cap = l->min ? l->min : 1;
+	t->buf = l->min <= ((uint64_t)-1 >> 4) ? (uint64_t *)calloc((size_t)t->cap, 8) : NULL;
+	if (!t->buf) { /* Python's text, which test_huge_table_minimum_is_out_of_memory compares (A12) */
+		dec128(num, l->min >> 61, l->min << 3); /* 8 * min */
+		snprintf(m, sizeof m, "out of memory (failed to allocate %s bytes)", num);
+		return fail(e, WABOROS_E_RESOURCE, m);
+	}
+	for (k = 0; init && k < l->min; k++) t->buf[k] = init;
+	return 0;
+}
+
+#define NEEDS_HEAP "a constant expression needs the GC heap (S0017 step 5)"
+
+/* JitInstance.__init__'s order: imports, memories, records, signatures, tags, globals, tables,
+ * every element segment's items, active elements, active data, the start function */
+static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in, const waboros_extern *im, waboros_error *e) {
 	const Copy *cp = m->copy;
-	uint64_t *ctx = in->ctx, base = addr(ctx);
-	uint32_t i, r;
+	uint64_t *ctx = in->ctx, w;
+	uint32_t i, r, n[5] = {0, 0, 0, 0, 0};
 	V v;
 	ctx[W_HOST_BRIDGE] = addr(cp->exec) + cp->rel[0];
 	ctx[W_TAIL_SWITCH] = addr(cp->exec) + cp->rel[1];
@@ -399,93 +823,110 @@ static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in
 	ctx[W_EXIT_RECORD] = addr(s->exit);
 	ctx[W_NSTACK_LIMIT] = s->nlimit;
 	ctx[W_VSTACK_LIMIT] = s->vtop;
-	for (i = 0; i < m->nmems; i++) {
-		if (mem_new(&in->mems[i], &m->mlim[i], e)) return e->code;
-		ctx[W_FIRST_VAR + 2 * i] = addr(in->mems[i].base);
-		ctx[W_FIRST_VAR + 2 * i + 1] = in->mems[i].pages << 16;
+	for (i = 0; i < m->nimports; i++) { /* the exporters' objects (link checked them) */
+		uint32_t k = m->ikind[i], j = n[k]++, xi = im[i].index;
+		waboros_instance *src = im[i].inst;
+		if (k == WABOROS_EXTERN_FUNC) in->fimp[j] = origin(src, xi);
+		else if (k == WABOROS_EXTERN_TABLE) in->tabs[j] = src->tabs[xi];
+		else if (k == WABOROS_EXTERN_MEMORY) in->mems[j] = src->mems[xi];
+		else if (k == WABOROS_EXTERN_GLOBAL) in->gaddr[j] = src->gaddr[xi];
+		else ctx[in->w_tag + j] = src->ctx[src->w_tag + xi]; /* the exporter's identity */
 	}
+	for (i = 0; i < m->nfimp; i++) ctx[in->w_imp + i] = (uint64_t)(uintptr_t)dispatch;
 	for (i = 0; i < LIBCALLS; i++) ctx[in->w_lib + i] = (uint64_t)(uintptr_t)dispatch; /* 6-9 stay 0 (D58) */
-	for (r = 0; r < m->nrecs; r++) { /* {C entry, type id, context} */
-		uint32_t f = waboros_ld32(m->b + m->recs_at + 4 * (uint64_t)r);
-		uint64_t *w = &ctx[in->w_rec + RECORD * (uint64_t)r];
-		w[0] = addr(m->code) + func_offset(m, f);
-		w[1] = type_id(m, m->ftidx[f]);
-		w[2] = base;
-		if (!w[1]) return fail(e, WABOROS_E_RESOURCE, "out of memory");
+	for (i = m->nmimp; i < m->nmems; i++)
+		if (mem_new(&in->mems[i], &m->mlim[i], e)) return e->code;
+	for (i = 0; i < m->nmems; i++) {
+		ctx[W_FIRST_VAR + 2 * i] = addr(in->mems[i]->base);
+		ctx[W_FIRST_VAR + 2 * i + 1] = in->mems[i]->pages << 16;
+		if (users_add(&in->mems[i]->users, in, W_FIRST_VAR + 2 * i)) return fail(e, WABOROS_E_RESOURCE, "out of memory");
+	}
+	for (r = 0; r < m->nrecs; r++) { /* {C entry, type id, context}; an import's: its origin's (D32) */
+		Fn o = origin(in, waboros_ld32(m->b + m->recs_at + 4 * (uint64_t)r));
+		uint64_t *x = &ctx[in->w_rec + RECORD * (uint64_t)r];
+		x[0] = addr(o.in->mod->code) + func_offset(o.in->mod, o.f);
+		x[1] = type_id(o.in->mod, o.in->mod->ftidx[o.f]);
+		x[2] = addr(o.in->ctx);
+		if (!x[1]) return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
 	for (i = 0; i < m->nsigs; i++)
 		if (!(ctx[in->w_sig + i] = type_id(m, waboros_ld32(m->b + m->sigs_at + 4 * (uint64_t)i))))
 			return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	os_lock(m->eng->lock);
-	for (i = 0; i < m->ntags; i++) ctx[in->w_tag + i] = ++m->eng->next_tag;
+	for (i = n[WABOROS_EXTERN_TAG]; i < m->ntags; i++) ctx[in->w_tag + i] = ++m->eng->next_tag;
 	os_unlock(m->eng->lock);
-	for (i = 0; i < m->nglobals; i++) {
-		uint32_t w = in->w_glob, j;
-		for (j = 0; j < i; j++) w += m->gtype[j].k == V128 ? 2 : 1; /* no imports: every global is defined */
+	for (i = 0, w = in->w_glob; i < m->nglobals; i++) { /* an imported one: the address of its word */
+		if (i < m->ngimp) {
+			ctx[w++] = addr(in->gaddr[i]);
+			continue;
+		}
 		in->gaddr[i] = &ctx[w];
-		if (cexpr(in, m->ginit_at[i], &v)) return fail(e, WABOROS_E_INTERNAL, "a constant expression needs the GC heap (S0017 step 5)");
+		if (cexpr(in, m->ginit_at[i], &v)) return fail(e, WABOROS_E_INTERNAL, NEEDS_HEAP);
 		ctx[w] = m->gtype[i].k == 0x7F || m->gtype[i].k == 0x7D ? v.lo & M32 : v.lo;
-		if (m->gtype[i].k == V128) ctx[w + 1] = v.hi;
+		if (m->gtype[i].k == V128) ctx[++w] = v.hi;
+		w++;
+	}
+	for (i = m->ntimp; i < m->ntables; i++) {
+		V init = {0, 0};
+		if (m->tinit_at[i] && cexpr(in, m->tinit_at[i], &init)) return fail(e, WABOROS_E_INTERNAL, NEEDS_HEAP);
+		if (tab_new(&in->tabs[i], &m->tlim[i], init.lo, e)) return e->code;
 	}
 	for (i = 0; i < m->ntables; i++) {
-		Tab *t = &in->tabs[i];
-		const Lim *l = &m->tlim[i];
-		V init = {0, 0};
-		if (m->tinit_at[i] && cexpr(in, m->tinit_at[i], &init)) return fail(e, WABOROS_E_INTERNAL, "a constant expression needs the GC heap (S0017 step 5)");
-		t->size = l->min;
-		t->max = l->max == (uint64_t)-1 ? M32 : l->max;
-		if (t->max > TABLE_LIMIT) t->max = TABLE_LIMIT;
-		t->mask = l->a64 ? (uint64_t)-1 : M32;
-		t->buf = l->min <= ((uint64_t)-1 >> 4) ? (uint64_t *)calloc((size_t)(l->min ? l->min : 1), 8) : NULL;
-		if (!t->buf) return fail(e, WABOROS_E_RESOURCE, "out of memory (failed to allocate the table)");
-		if (init.lo) {
-			uint64_t k;
-			for (k = 0; k < l->min; k++) t->buf[k] = init.lo;
-		}
-		ctx[in->w_tab + 2 * i] = addr(t->buf);
-		ctx[in->w_tab + 2 * i + 1] = t->size;
+		ctx[in->w_tab + 2 * i] = addr(in->tabs[i]->buf);
+		ctx[in->w_tab + 2 * i + 1] = in->tabs[i]->size;
+		if (users_add(&in->tabs[i]->users, in, in->w_tab + 2 * i)) return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
-	for (i = 0; i < m->nelems; i++) { /* active segments in order: bounds, then the writes */
+	for (i = 0; i < m->nelems; i++) { /* every segment's items, as table.init sees them */
 		const Elem *el = &m->elems[i];
-		Tab *t;
-		uint64_t at, k, p;
-		if (el->mode != 0) continue; /* passive ones: table.init (step 3); declarative: dropped */
-		t = &in->tabs[el->table];
-		if (cexpr(in, el->off_at, &v)) return fail(e, WABOROS_E_INTERNAL, "a constant expression needs the GC heap (S0017 step 5)");
-		at = v.lo & t->mask;
-		if (at > t->size || el->n > t->size - at) {
-			e->trap = 9;
-			return fail(e, WABOROS_E_TRAP, "out of bounds table access");
-		}
-		for (k = 0, p = el->items_at; k < el->n; k++) {
+		uint64_t k, p = el->items_at;
+		if (!(in->items[i] = (uint64_t *)malloc(8 * ((size_t)el->n + 1)))) return fail(e, WABOROS_E_RESOURCE, "out of memory");
+		for (k = 0; k < el->n; k++) {
 			if (el->items == 0) { /* a function index: its record */
 				int64_t rr = record_of(m, waboros_ld32(m->b + p));
-				t->buf[at + k] = addr(&ctx[in->w_rec + RECORD * (uint64_t)rr]);
+				in->items[i][k] = addr(&ctx[in->w_rec + RECORD * (uint64_t)rr]);
 				p += 4;
 			} else {
-				if (cexpr(in, p, &v)) return fail(e, WABOROS_E_INTERNAL, "a constant expression needs the GC heap (S0017 step 5)");
-				t->buf[at + k] = v.lo;
+				if (cexpr(in, p, &v)) return fail(e, WABOROS_E_INTERNAL, NEEDS_HEAP);
+				in->items[i][k] = v.lo;
 				p += 4 + (uint64_t)waboros_ld32(m->b + p);
 			}
 		}
+		in->nitems[i] = el->n;
+	}
+	for (i = 0; i < m->nelems; i++) { /* active segments in order: bounds, then the writes */
+		const Elem *el = &m->elems[i];
+		if (el->mode == 0) {
+			Tab *t = in->tabs[el->table];
+			uint64_t at;
+			if (cexpr(in, el->off_at, &v)) return fail(e, WABOROS_E_INTERNAL, NEEDS_HEAP);
+			at = v.lo & t->mask;
+			if (at > t->size || el->n > t->size - at) {
+				e->trap = 9;
+				return fail(e, WABOROS_E_TRAP, "out of bounds table access");
+			}
+			memcpy(t->buf + at, in->items[i], 8 * (size_t)el->n);
+		}
+		if (el->mode != 1) in->nitems[i] = 0; /* active and declarative ones are dropped */
 	}
 	for (i = 0; i < m->ndatas; i++) { /* active data in order; earlier writes stay */
 		const Data *d = &m->datas[i];
 		Mem *me;
 		uint64_t size;
 		if (d->mode != 0) continue;
-		me = &in->mems[d->mem];
+		me = in->mems[d->mem];
 		size = me->pages << 16;
-		if (cexpr(in, d->off_at, &v)) return fail(e, WABOROS_E_INTERNAL, "a constant expression needs the GC heap (S0017 step 5)");
+		if (cexpr(in, d->off_at, &v)) return fail(e, WABOROS_E_INTERNAL, NEEDS_HEAP);
 		if (v.lo > size || d->len > size - v.lo) {
 			e->trap = 2;
 			return fail(e, WABOROS_E_TRAP, "out of bounds memory access");
 		}
 		memcpy(me->base + v.lo, m->b + d->at, d->len);
+		in->ddrop[i] = 1;
 	}
 	if (m->start != 0xFFFFFFFFu) {
 		uint64_t none[1];
-		return call_func(s, in, m->start, none, 0, e);
+		Fn o = origin(in, m->start);
+		return call_func(s, o.in, o.f, none, 0, e);
 	}
 	return WABOROS_OK;
 }
@@ -494,23 +935,26 @@ int waboros_instantiate(waboros_store *s, waboros_module *m, const waboros_exter
                         waboros_instance **out, waboros_error *e) {
 	waboros_instance *in;
 	uint32_t i, nwide = 0, words;
-	uint64_t w_tab, w_glob, w_lib, w_sig, w_rec, w_tag, w_end;
+	uint64_t w_tab, w_glob, w_imp, w_lib, w_sig, w_rec, w_tag, w_end;
 	int took, code;
 	memset(e, 0, sizeof *e);
 	*out = NULL;
-	(void)imports;
-	if (n != m->nimports) return fail(e, WABOROS_E_LINK, "wrong number of imports");
-	if (m->nimports) return fail(e, WABOROS_E_LINK, "imports: S0017 step 3");
+	if (n != m->nimports || (n && !imports)) return fail(e, WABOROS_E_LINK, "wrong number of imports");
 	if (m->heap) return fail(e, WABOROS_E_INTERNAL, "the GC heap: S0017 step 5");
 	if (m->eng != s->eng) return fail(e, WABOROS_E_ARG, "a module of another engine");
 	if (!waboros_runtime_get()) return fail(e, WABOROS_E_INTERNAL, "no runtime entry for this host (S0017 steps 6-8)");
 	if (!claim(s, &took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
-	/* the layout (context.Layout), without imports and the heap */
-	for (i = 0; i < m->nglobals; i++) nwide += m->gtype[i].k == V128;
+	if (link(s, m, imports, e)) {
+		release(s, took);
+		return e->code;
+	}
+	/* the layout (context.Layout), without the heap; `wide`: the defined v128 globals */
+	for (i = m->ngimp; i < m->nglobals; i++) nwide += m->gtype[i].k == V128;
 	/* in 64 bits: each count is below 2^32, so no sum wraps; a context past 2^28 words is refused */
 	w_tab = W_FIRST_VAR + 2 * (uint64_t)m->nmems;
 	w_glob = w_tab + 2 * (uint64_t)m->ntables;
-	w_lib = w_glob + m->nglobals + nwide;
+	w_imp = w_glob + m->nglobals + nwide;
+	w_lib = w_imp + m->nfimp;
 	w_sig = w_lib + LIBCALL_WORDS;
 	w_rec = w_sig + m->nsigs;
 	w_tag = w_rec + RECORD * (uint64_t)m->nrecs;
@@ -520,25 +964,28 @@ int waboros_instantiate(waboros_store *s, waboros_module *m, const waboros_exter
 		return fail(e, WABOROS_E_RESOURCE, "the context is too large");
 	}
 	words = (uint32_t)(w_end < W_FIRST_VAR + 2 ? W_FIRST_VAR + 2 : w_end);
-	{
-		in = (waboros_instance *)calloc(1, sizeof *in + 8 * (size_t)words);
-		if (!in) {
-			release(s, took);
-			return fail(e, WABOROS_E_RESOURCE, "out of memory");
-		}
-		in->w_tab = (uint32_t)w_tab;
-		in->w_glob = (uint32_t)w_glob;
-		in->w_lib = (uint32_t)w_lib;
-		in->w_sig = (uint32_t)w_sig;
-		in->w_rec = (uint32_t)w_rec;
-		in->w_tag = (uint32_t)w_tag;
-		in->nwords = words;
+	in = (waboros_instance *)calloc(1, sizeof *in + 8 * (size_t)words);
+	if (!in) {
+		release(s, took);
+		return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
+	in->w_tab = (uint32_t)w_tab;
+	in->w_glob = (uint32_t)w_glob;
+	in->w_imp = (uint32_t)w_imp;
+	in->w_lib = (uint32_t)w_lib;
+	in->w_sig = (uint32_t)w_sig;
+	in->w_rec = (uint32_t)w_rec;
+	in->w_tag = (uint32_t)w_tag;
+	in->nwords = words;
 	in->store = s;
 	in->mod = m;
-	in->mems = (Mem *)calloc(m->nmems + 1, sizeof(Mem));
-	in->tabs = (Tab *)calloc(m->ntables + 1, sizeof(Tab));
+	in->mems = (Mem **)calloc(m->nmems + 1, sizeof(Mem *));
+	in->tabs = (Tab **)calloc(m->ntables + 1, sizeof(Tab *));
 	in->gaddr = (uint64_t **)calloc(m->nglobals + 1, sizeof(uint64_t *));
+	in->fimp = (Fn *)calloc(m->nfimp + 1, sizeof(Fn));
+	in->items = (uint64_t **)calloc(m->nelems + 1, sizeof(uint64_t *));
+	in->nitems = (uint64_t *)calloc(m->nelems + 1, sizeof(uint64_t));
+	in->ddrop = (uint8_t *)calloc(m->ndatas + 1, 1);
 	os_lock(m->eng->lock); /* the module's code: mapped at its first instantiation, shared */
 	if (!m->code) m->code = os_exec_map(m->b + m->text_at, m->code_n, &m->code_mapped);
 	m->users++;
@@ -556,7 +1003,7 @@ int waboros_instantiate(waboros_store *s, waboros_module *m, const waboros_exter
 	if (s->ninst < s->capinst) s->inst[s->ninst++] = in; /* in the store before any of it runs */
 	else code = 1;
 	os_unlock(s->lock);
-	if (code || !in->mems || !in->tabs || !in->gaddr) {
+	if (code || !in->mems || !in->tabs || !in->gaddr || !in->fimp || !in->items || !in->nitems || !in->ddrop) {
 		os_lock(s->lock); /* out of the array before it is freed: waboros_store_interrupt walks it */
 		if (s->ninst && s->inst[s->ninst - 1] == in) s->ninst--;
 		os_unlock(s->lock);
@@ -564,7 +1011,7 @@ int waboros_instantiate(waboros_store *s, waboros_module *m, const waboros_exter
 		release(s, took);
 		return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
-	code = instantiate(s, m, in, e);
+	code = instantiate(s, m, in, imports, e);
 	release(s, took);
 	if (code == WABOROS_OK) *out = in;
 	return code;

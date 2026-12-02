@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-11-30
+updated: 2026-12-02
 ---
 
 # Lessons
@@ -1361,3 +1361,21 @@ What went wrong or surprised us while building the PoC, so it is not found again
     build: the compiler string in each `.wbo` carries `_own_digest()` of the sources (S0014 Q3),
     so "identical artifacts" is shown by comparing the files with that string masked (S0017 P1
     does the same). Found: 2026-11-30.
+
+171. **This container's clang has no sanitizer runtime; GCC's runs the C loader under the shim.**
+    `clang -fsanitize=address` fails at link time (`libclang_rt.asan-x86_64.a` is not installed, and
+    apt offers no `libclang-rt-18-dev`), so CMake's compiler check fails before anything builds.
+    GCC 13 has `libasan` and `libubsan` (no `-fsanitize=function`, which is clang's). An
+    instrumented `libwaboros_loader_shared.so` also runs inside Python: preload both runtimes,
+    `LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so)"
+    ASAN_OPTIONS=detect_leaks=0 WABOROS_LOADER_LIB=build/asan`, and the spec runner's children
+    inherit it, so the whole spec list runs with the C loader instrumented (S0017 step 3a: 63 269
+    passed, no report). Rule: check which sanitizer runtime is installed before naming a compiler in
+    an acceptance command. Found: 2026-12-02.
+
+172. **"No maximum" as ~0 is a value a table64 can declare.** The C reader kept an absent maximum as
+    `max = 2^64 - 1`, and linking read ~0 as "none", so an importer declaring the maximum
+    `0xffffffffffffffff` linked against an exporter with no maximum, which `link.py` (Python's
+    `None`) refuses. An i64 table's limits span the whole u64 range, so no in-band sentinel is free.
+    Rule: a C port of Python's `None` keeps a flag beside the value (`Lim.has_max`), and a test
+    pins the edge value. Found by the review of S0017 step 3a, 2026-12-02.

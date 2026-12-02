@@ -76,9 +76,9 @@ typedef struct Ld {
 	uint64_t keys_off;
 	int64_t pend_max;
 	uint32_t nfuncs, ntables, nmems, nglobals, ntags, nfimp, nimpg;
-	uint32_t *ftidx;
+	uint32_t *ftidx, *tagty;
 	VT *ttype, *gtype;
-	uint8_t *taddr, *maddr;
+	uint8_t *taddr, *maddr, *ikind;
 	int64_t gmax; /* -1: every global */
 	int heap;
 	uint64_t recs_off;
@@ -472,21 +472,28 @@ static void parse_types(Ld *L) {
 
 /* ----------------------------------------------------------------------------- subtyping (types.match) */
 static int above(int32_t a, int32_t b) { return (ABOVE[-12 - a] >> (-12 - b)) & 1; }
-static int heap_sub(Ld *L, int32_t a, int32_t b) { /* heap type a is a subtype of b */
+/* heap type a of the types `ta` (canonical keys `ka`) is a subtype of heap type b of `tb`, `kb`:
+ * concrete types by canonical key along a's declared supertypes (types.match); the reader passes
+ * one module twice, linking two (instance.c) */
+int waboros_heap_sub(const Ty *ta, const uint8_t *ka, int32_t a, const Ty *tb, const uint8_t *kb, int32_t b) {
 	if (b >= 0) {
 		if (a >= 0) {
-			const uint8_t *kb = key_of(L, (uint32_t)b);
+			const uint8_t *k = kb + 32 * (uint64_t)b;
 			uint32_t t = (uint32_t)a;
 			for (;;) {
-				if (!memcmp(key_of(L, t), kb, 32)) return 1;
-				if (L->ty[t].super < 0) return 0;
-				t = (uint32_t)L->ty[t].super;
+				if (!memcmp(ka + 32 * (uint64_t)t, k, 32)) return 1;
+				if (ta[t].super < 0) return 0;
+				t = (uint32_t)ta[t].super;
 			}
 		}
-		return a == (L->ty[b].kind == 0 ? H_NOFUNC : H_NONE);
+		return a == (tb[b].kind == 0 ? H_NOFUNC : H_NONE);
 	}
-	if (a >= 0) return above(L->ty[a].kind == 0 ? H_FUNC : L->ty[a].kind == 1 ? H_STRUCT : H_ARRAY, b);
+	if (a >= 0) return above(ta[a].kind == 0 ? H_FUNC : ta[a].kind == 1 ? H_STRUCT : H_ARRAY, b);
 	return above(a, b);
+}
+static int heap_sub(Ld *L, int32_t a, int32_t b) {
+	const uint8_t *k = key_of(L, 0);
+	return waboros_heap_sub(L->ty, k, a, L->ty, k, b);
 }
 static int fits(Ld *L, VT a, VT b) { /* value type a matches b */
 	if (a.k == K_NULLREF) return b.k == K_REF && b.nullable;
@@ -537,6 +544,7 @@ static uint8_t limits(Rd *r, uint32_t page, int id, Lim *out) {
 	out->min = mn;
 	out->max = fl & 1 ? mx : (uint64_t)-1;
 	out->a64 = (uint8_t)((fl & 2) != 0);
+	out->has_max = (uint8_t)(fl & 1);
 	return (uint8_t)(fl & 2 ? 0x7E : 0x7F);
 }
 
@@ -975,6 +983,8 @@ static void payloads(Ld *L) {
 	L->taddr = (uint8_t *)pool_n(L, (uint64_t)ni + L->size[S_TABLES] / 26 + 1, 1);
 	L->maddr = (uint8_t *)pool_n(L, (uint64_t)ni + L->size[S_MEMORIES] / 20 + 1, 1);
 	L->gtype = (VT *)pool_n(L, (uint64_t)ni + L->size[S_GLOBALS] / 6 + 1, sizeof(VT));
+	L->tagty = (uint32_t *)pool_n(L, (uint64_t)ni + L->size[S_TAGS] / 4 + 1, sizeof(uint32_t));
+	L->ikind = (uint8_t *)pool_n(L, (uint64_t)ni + 1, 1);
 	L->tlim = (Lim *)pool_n(L, (uint64_t)ni + L->size[S_TABLES] / 26 + 1, sizeof(Lim));
 	L->mlim = (Lim *)pool_n(L, (uint64_t)ni + L->size[S_MEMORIES] / 20 + 1, sizeof(Lim));
 	L->tinit_at = (uint64_t *)pool_n(L, (uint64_t)ni + L->size[S_TABLES] / 26 + 1, sizeof(uint64_t));
@@ -988,6 +998,7 @@ static void payloads(Ld *L) {
 		rd_text(&r, &nm, &nl);
 		kind = rd_u8(&r);
 		if (kind > 4) rfail(&r, "bad import kind");
+		L->ikind[i] = (uint8_t)kind;
 		sb_f(L, D_IMPORTS, "import %llu ", U(i));
 		sb_str(L, D_IMPORTS, m, ml);
 		sb_put(L, D_IMPORTS, " ", 1);
@@ -996,7 +1007,7 @@ static void payloads(Ld *L) {
 		if (kind == 0 || kind == 4) {
 			uint32_t d = ftype(&r);
 			if (kind == 0) L->ftidx[L->nfuncs++] = d;
-			else L->ntags++;
+			else L->tagty[L->ntags++] = d;
 			sb_f(L, D_IMPORTS, "type=%llu", U(d));
 		} else if (kind == 1) {
 			VT t = vt_read(&r, nt, 1);
@@ -1062,7 +1073,10 @@ static void payloads(Ld *L) {
 	r = rd(L, S_TAGS);
 	n = rd_count(&r, 4);
 	add32(&r, L->ntags, n);
-	for (i = 0; i < n; i++) sb_f(L, D_TAGS, "tag %llu type=%llu\n", U(L->ntags + i), U(ftype(&r)));
+	for (i = 0; i < n; i++) {
+		L->tagty[L->ntags + i] = ftype(&r);
+		sb_f(L, D_TAGS, "tag %llu type=%llu\n", U(L->ntags + i), U(L->tagty[L->ntags + i]));
+	}
 	rd_done(&r);
 	L->ntags += n;
 	/* context */
@@ -1442,6 +1456,8 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	m->ngimp = L->nimpg;
 	m->ntags = L->ntags;
 	m->ftidx = L->ftidx;
+	m->tagty = L->tagty;
+	m->ikind = L->ikind;
 	m->ttype = L->ttype;
 	m->gtype = L->gtype;
 	m->tlim = L->tlim;
@@ -1545,6 +1561,7 @@ void waboros_engine_free(waboros_engine *g) {
 	}
 	free(g->copies);
 	free(g->keys);
+	free(g->supers);
 #ifdef WABOROS_RUNTIME
 	os_lock_free(g->lock);
 #endif

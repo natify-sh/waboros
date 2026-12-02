@@ -3,8 +3,10 @@
 writes a fat file, the C loader loads, instantiates and calls it in-process through the shim
 (`shim.py`). `tests.spec.run` runs each `.wast` in its own child, so a C crash costs one file.
 
-Step 2: explicit bounds (guard files are step 4), modules without imports (step 3), numbers, v128,
-null references and the funcrefs the C loader returns; a host reference is step 3."""
+Explicit bounds (guard files are step 4). Imports are other instances' exports, resolved here by
+name from the runner's registry (`spectest` is its module, S0017 A1) and checked by the C loader;
+host functions are step 3b. References: null, the funcrefs the C loader returns, and host values
+(`ExternRef`, `HostRef`) as host words."""
 
 import os
 from collections.abc import Callable, Mapping, Sequence
@@ -13,7 +15,9 @@ from typing import Any, cast
 
 from tests.cloader import shim
 from tests.spec.engine import (
+    ExternRef,
     FuncRef,
+    HostRef,
     Instance,
     LinkError,
     Module,
@@ -33,7 +37,9 @@ from waboros.targets.jit.common import artifact as A
 
 V128 = 0x7B
 M32, M64 = (1 << 32) - 1, (1 << 64) - 1
-STEP3_REFS = "cloader step 2: host references (S0017 step 3)"
+GC_REFS = "cloader: GC references at the API (S0017 step 5)"
+KINDS = {"func": shim.EXTERN_FUNC, "table": shim.EXTERN_TABLE, "mem": shim.EXTERN_MEMORY}
+KINDS |= {"global": shim.EXTERN_GLOBAL, "tag": shim.EXTERN_TAG}
 
 
 @contextmanager
@@ -64,20 +70,22 @@ def _width(ts: Sequence[Any]) -> int:
     return sum(2 if t == V128 else 1 for t in ts)
 
 
-def _to_raw(t: Any, v: Value) -> list[int]:
+def _to_raw(store: shim.Store, t: Any, v: Value) -> list[int]:
     if isref(t):
         if v is None:
             return [0]
         if isinstance(v, FuncRef) and isinstance(v.handle, int):  # a record this loader returned
             return [v.handle]
-        raise NotImplementedError(STEP3_REFS)
+        if isinstance(v, (ExternRef, HostRef)):  # host value n: key n + 1 (never NULL)
+            return [store.extern_word(v.n + 1)]
+        raise NotImplementedError(GC_REFS)
     assert isinstance(v, int)
     if t == V128:
         return [v & M64, v >> 64 & M64]
     return [v & (M32 if t in (I32, F32) else M64)]
 
 
-def _from_raw(mod: Any, t: Any, w: list[int]) -> Value:
+def _from_raw(store: shim.Store, mod: Any, t: Any, w: list[int]) -> Value:
     if isref(t):
         r = w[0]
         if not r:
@@ -85,9 +93,12 @@ def _from_raw(mod: Any, t: Any, w: list[int]) -> Value:
         h = top(mod, nn(t)[1])
         if h == FUNC:
             return FuncRef(r)
+        key = store.extern_host(r) if h in (ANY, EXTERN) else None
+        if key is not None:  # a host value: itself; seen as an anyref, the runner's HostRef
+            return ExternRef(key - 1) if h == EXTERN else HostRef(key - 1)
         if r & 1 and h in (ANY, EXTERN):  # an i31 (seen as an externref: opaque, as Python)
             return OpaqueRef("i31" if h == ANY else "extern")
-        raise NotImplementedError(STEP3_REFS)
+        raise NotImplementedError(GC_REFS)
     if t == V128:
         return w[0] | w[1] << 64
     if t in (I32, I64):
@@ -104,6 +115,8 @@ def _error(e: shim.CError) -> Exception:
         return LinkError(e.msg)
     if e.code == shim.E_RESOURCE:
         return MemoryError(e.msg)
+    if e.code == shim.E_TYPE:
+        return TypeError(e.msg)
     return RuntimeError(e.msg)
 
 
@@ -132,8 +145,20 @@ class CloaderEngine:
         if isinstance(module, Unsupported):
             raise Unsupported(str(module))
         m = cast(_Module, module)
+        externs = []
+        for kind, modname, name, _ in m.mod["imports"]:  # by name, as runtime/link.py resolves
+            try:
+                src = imports[modname]
+            except KeyError:
+                raise LinkError(f"unknown import {modname}.{name}") from None
+            if isinstance(src, Unsupported):
+                raise Unsupported(str(src))
+            x = self.store.export(cast(_Instance, src).handle, name)
+            if x is None or x.kind != KINDS[kind]:
+                raise LinkError(f"unknown import {modname}.{name}")
+            externs.append(x)
         try:
-            return _Instance(m.mod, self.store.instantiate(m.handle))
+            return _Instance(m.mod, self.store.instantiate(m.handle, externs))
         except shim.CError as e:
             raise _error(e) from None
 
@@ -148,7 +173,7 @@ class CloaderEngine:
         inst = cast(_Instance, instance)
         x, idx = self._export(inst, name, shim.EXTERN_FUNC)
         ps, rs = link.func_type(inst.mod, idx)
-        raw = [w for t, a in zip(ps, args, strict=True) for w in _to_raw(t, a)]
+        raw = [w for t, a in zip(ps, args, strict=True) for w in _to_raw(self.store, t, a)]
         try:
             out = self.store.call(x, raw, max(_width(ps), _width(rs)))
         except shim.CError as e:
@@ -156,7 +181,7 @@ class CloaderEngine:
         res, at = [], 0
         for t in rs:
             n = 2 if t == V128 else 1
-            res.append(_from_raw(inst.mod, t, out[at : at + n]))
+            res.append(_from_raw(self.store, inst.mod, t, out[at : at + n]))
             at += n
         return res
 
@@ -164,7 +189,7 @@ class CloaderEngine:
         inst = cast(_Instance, instance)
         x, idx = self._export(inst, name, shim.EXTERN_GLOBAL)
         return _from_raw(
-            inst.mod, link.global_type(inst.mod, idx)[0], list(self.store.global_get(x))
+            self.store, inst.mod, link.global_type(inst.mod, idx)[0], list(self.store.global_get(x))
         )
 
 
