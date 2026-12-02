@@ -305,6 +305,9 @@ tests, a `reviewer` after steps 4, 6 and 10.
      not enough, the word type is an unconditional `typedef`.
    * Recommendation: (b) with (a) as the bridge; the patch is small (about 10 lines today, plus
      the CPU-features constant SLJIT-BACKEND.md estimates at about 80).
+   * **Answer (maintainer, 2026-12-02): (b), with the upstream proposal deferred.** The patch set
+     (a) is carried over the pin for now; proposing it upstream waits until the maintainer can
+     make the contribution (recorded so it is not lost: ROADMAP, backlog after v1).
 3. **How the compiler is fed.** (a) The core reads wasm directly: a C decoder and validator
    produce per-function instruction arrays, as `binary.py` / `validate.py` give the Python core
    today (ARCHITECTURE.md: the JIT core builds no HIR; its lazy stack is "HIR-lite"); (b) a HIR in

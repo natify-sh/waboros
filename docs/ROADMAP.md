@@ -469,6 +469,10 @@ as its own step (D40, done 2026-11-02) -> guard pages (D29; done 2026-11-03) -> 
   there since our own I-cache flush, S0004). Android arm64 moved earlier: the handler exists,
   opt-in (`WABOROS_JIT_BOUNDS=guard`), and a device or arm64 emulator run would make it
   `verified`.
+* **sljit patches upstream** (maintainer, 2026-12-02, S0020 Q2): the patch set the micro-compiler
+  carries over the sljit pin so sljit generates for the target architecture inside wasm (the
+  word type, no `cpuid`, no-op flush and W^X, pinned feature macros) is proposed to sljit later,
+  when the maintainer can make the contribution; until then it stays our patch.
 * **ISA extensions above the baseline** (maintainer, 2026-11-24: after v1, in this backlog): a
   compatible addition under v1 (an artifact already declares `isa_level`/`isa_features`), each
   variant with its own spec and a measurement (D24, D33, D42); the candidates per level are in
