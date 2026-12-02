@@ -317,6 +317,9 @@ tests, a `reviewer` after steps 4, 6 and 10.
      ever …").
    * Recommendation: (a), decoding each function body on the fly into a small arena, the
      validator's annotations (block arities, `_root` types) kept as side arrays.
+   * **Answer (maintainer, 2026-12-02): (a).** The core reads wasm directly; the one entry point
+     takes wasm bytes and returns `.wbo` bytes, the same for the Python runtime (through the wasm
+     build's export, bytes in its linear memory) and the C loader (through `compiler.h`).
 4. **The size budget.** Options: none until measured; or a ceiling per `.wasm` (for example
    300 KB at `-Os`, sljit's 37-48 KB included) and per native object in the loader.
    * Recommendation: record sizes from step 0 on, set the ceiling after step 6 when the whole core
