@@ -1898,6 +1898,9 @@ suite through files and on the refusal corpus (Decision 6, with the designed exc
 * **Order**: P1 (D75 and the regenerated committed v1 set), P2 (`ArtifactError.step`, step 1b),
   then steps 0-11 of S0017's plan. The build-size question (with/without the compiler and GC) is
   decided after step 6.1's measurement.
+* **A deliberate difference from the oracle** (S0017 A3, maintainer 2026-12-02): the C loader checks
+  a host function's `waboros_functype` against the import's type (exact, else `WABOROS_E_LINK`), as
+  Wasmtime does; the Python runtime's `link.py` checks no host function's type.
 * Rejected: a loader in Rust or Zig, C generated from Python, reusing WAMR pieces (S0017
   "Alternatives considered").
 
