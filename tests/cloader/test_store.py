@@ -1,9 +1,10 @@
 # pyright: basic
 """S0017 step 2: the C store through the shim. One thread per store (a second thread is refused
-before anything changes; a store built on one thread runs on another), deep recursion is a
-STACK_OVERFLOW trap and never a crash (no fault handler in explicit mode: the limit comes from
-`sp_stub` and the thread's stack bounds, on the main thread and on a small thread stack), and
-`waboros_store_interrupt` from another thread stops a loop at its next poll."""
+before anything changes, host words and reference checks included (3a); a store built on one
+thread runs on another), deep recursion is a STACK_OVERFLOW trap and never a crash (no fault
+handler in explicit mode: the limit comes from `sp_stub` and the thread's stack bounds, on the main
+thread and on a small thread stack), and `waboros_store_interrupt` from another thread stops a loop
+at its next poll."""
 
 import os
 import threading
@@ -23,7 +24,8 @@ MOD = """(module
   (func $rec (export "rec") (param i32) (result i32)
     local.get 0 i32.const 1 i32.add call $rec)
   (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
-  (func (export "spin") (loop br 0)))"""
+  (func (export "spin") (loop br 0))
+  (func (export "id") (param externref) (result externref) local.get 0))"""
 
 
 @pytest.fixture
@@ -79,6 +81,13 @@ def test_another_thread_is_refused(store: Any) -> None:
     e = _in_thread(lambda: st.call(add, [1, 2], 2))
     assert isinstance(e, shim.CError) and e.code == shim.E_THREAD
     assert st.call(add, [1, 2], 2)[0] == 3
+    # host words and a call with a reference: the store is claimed before its state is read (3a)
+    word, ident = st.extern_word(7), st.export(inst, "id")
+    assert _in_thread(lambda: st.lib.waboros_extern_word(st.st, 8)) == 0
+    assert _in_thread(lambda: st.extern_host(word)) is None
+    e = _in_thread(lambda: st.call(ident, [word], 1))
+    assert isinstance(e, shim.CError) and e.code == shim.E_THREAD
+    assert st.extern_word(8) == (2 << 2 | 2) and st.call(ident, [word], 1)[0] == word
 
 
 @pytest.mark.parametrize("stack", [0, 256 << 10])

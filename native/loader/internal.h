@@ -60,6 +60,7 @@ struct waboros_engine {
 	size_t ncopies;
 	os_mutex *lock;    /* copies, type and tag ids, the store claim, module code */
 	uint8_t (*keys)[32]; /* canonical function type keys: id = index + 1 */
+	uint64_t *supers;    /* per id: its declared supertype's id, 0 for none (func_subtype) */
 	size_t nkeys, capkeys;
 	uint64_t next_tag;
 };
@@ -74,8 +75,8 @@ typedef struct {
 	uint64_t off_at, at;
 } Data;
 typedef struct {
-	uint64_t min, max; /* max ~0: none */
-	uint8_t a64;
+	uint64_t min, max; /* max ~0 when none: has_max tells a declared 2^64 - 1 apart */
+	uint8_t a64, has_max;
 } Lim;
 struct waboros_module {
 	char *dump;
@@ -88,7 +89,8 @@ struct waboros_module {
 	uint64_t text_at, code_n, funcs_at, exports_at, recs_at, sigs_at, keys_at;
 	Ty *ty;
 	uint32_t nty, nfuncs, nfimp, ntables, ntimp, nmems, nmimp, nglobals, ngimp, ntags;
-	uint32_t *ftidx;
+	uint32_t *ftidx, *tagty; /* imports first */
+	uint8_t *ikind;          /* per import: WABOROS_EXTERN_* */
 	VT *ttype, *gtype;
 	Lim *tlim, *mlim;
 	uint64_t *tinit_at, *ginit_at; /* 0: none */
@@ -105,6 +107,7 @@ uint64_t waboros_ld64(const uint8_t *p);
 uint32_t waboros_ld32(const uint8_t *p);
 void waboros_cpy(char *dst, size_t cap, const char *s);
 void waboros_module_unref(waboros_module *m); /* under the engine lock */
+int waboros_heap_sub(const Ty *ta, const uint8_t *ka, int32_t a, const Ty *tb, const uint8_t *kb, int32_t b);
 
 /* ---------------------------------------------------------------- the context (ARTIFACT.md part 3) */
 enum { W_TRAP_CODE = 1, W_INTERRUPT = 2, W_VSTACK_LIMIT = 5, W_NSTACK_LIMIT = 6, W_HOST_ERROR = 7,
