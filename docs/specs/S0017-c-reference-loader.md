@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-11-27
+updated: 2026-12-02
 ---
 
 # S0017 The C reference loader
@@ -355,6 +355,36 @@ int  waboros_guard_nonchaining(const void *addr);   /* process-wide: the image h
 * `waboros_store_config`: `max_wasm_stack` (default 512 KiB, `DEFAULT_BUDGET`) and the value-stack
   size (1 MiB, `VSTACK_BYTES`).
 
+**Step 3's precisions** (amendments of 2026-12-02, "Changes"):
+```c
+typedef struct { uint32_t nparams, nresults; const uint8_t *types; } waboros_functype; /* params, then results */
+```
+* **`waboros_functype`** (A3): `types` holds one byte per value: `0x7F` i32, `0x7E` i64, `0x7D` f32,
+  `0x7C` f64, `0x7B` v128, `0x70` funcref, `0x6F` externref (nullable abstract references only).
+  `waboros_instantiate` requires the import's function type to be **exactly** these, else
+  `WABOROS_E_LINK`. This is a deliberate difference from the oracle: Python's `link.py` checks no
+  host function's type; Wasmtime does. The spec suite has no host function and cannot see it.
+* **Host-made externs** (A4): an extern with `inst` NULL is host-made, of the store it is passed
+  with; `index` numbers the store's host externs of its kind. `waboros_host_func` makes one of kind
+  `WABOROS_EXTERN_FUNC`; `waboros_call` on it calls the function directly.
+* **Exported imports** (A5): `waboros_export` returns the exporter's `{kind, index, inst}`.
+  Linking checks the exporter's declared type (as `link.py`, `_tidx(src.module, idx)`) and uses the
+  origin's object (current size, declared maximum). `waboros_call` on it runs the origin; for a host
+  function, the function directly (claim, depth and the status mapping of "Host calls"), as
+  `JitInstance.call` does.
+* **Host words** (A10): `waboros_extern_word` returns 0 when the store has no room (2³⁰ − 1 host
+  values); `waboros_extern_host` returns NULL for a word that is no live host word.
+* `waboros_host_message` sets the text of the current host call's 13 ("Host calls"); `waboros_memory_grow`
+  and `waboros_table_grow` follow the one-thread rule (`WABOROS_E_THREAD` from another thread);
+  `waboros_memory_data` gives a memory's current base and size, valid until the next grow.
+* **Deferred** (A2): `waboros_memory_new`, `waboros_table_new`, `waboros_global_new`,
+  `waboros_global_set`, `waboros_table_get` and `waboros_table_set` (with `waboros_valtype` and
+  `waboros_reftype`, not yet defined) come with the first step whose tests need them; step 3 has none.
+* **Resource messages** (A12, not a contract): the C loader copies the Python runtime's texts for
+  a table or memory it cannot allocate ("out of memory (failed to allocate N bytes)", "failed to
+  reserve N bytes", "memory minimum size of N pages exceeds memory limits"), since
+  `test_huge_table_minimum_is_out_of_memory` compares them.
+
 ### Host calls (D75)
 Every import word and every libcall and GC-service word in use holds the address of one static
 function, `int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word)`. The bridge calls it
@@ -375,7 +405,7 @@ what `Instance._host` and its callback do (`instance.py`, `_host`):
    references (`_ref_host`), the reference arguments are first put in their API form ("C API";
    a word that is no reference of the store gives 13). On status 0, each reference result is
    checked as `to_raw` checks a `waboros_call` argument and put back as its word; a failed check
-   gives 13 with the reason.
+   gives 13 with `to_raw`'s reason as its text (A11).
 4. On status 0, mask each result to its type (`_masks`: i32 and f32 to 32 bits), so slots stay
    zero-extended.
 5. Map the status:
@@ -394,12 +424,16 @@ what `Instance._host` and its callback do (`instance.py`, `_host`):
    (D34).
 
 * The text of a 13 is the one the host set with `waboros_host_message` during the call, else
-  "host function returned status 13"; `waboros_call` returns it in `msg` (truncated).
+  "host function returned status 13"; `waboros_call` returns it in `msg` (truncated). With nested
+  calls (A8): `dispatch` clears the text before it calls `f`, and a `waboros_call` that returns
+  `WABOROS_E_HOST` hands the text out and clears it, so an outer host function that returns 13
+  without a message of its own gets the default text, never an inner call's.
 * **D34 at the C boundary**: the status is `f`'s return value and `dispatch` writes it, so a host
   that never writes its status cannot exist in C. The hazard moves to the shim: an exception that
   escapes a ctypes callback makes it return 0. **Shim rule**: each callback catches every
   exception (`BaseException`) and returns 13 with `waboros_host_message`. This is a deviation from
-  `test_a_host_that_never_writes_its_status_fails`, which maps to a shim test.
+  `test_a_host_that_never_writes_its_status_fails`, which maps to a shim test; an exception raised
+  after the callback's `try` still returns 0 (A13, "The harness").
 * An import from another instance of the store is that instance's record, called directly (D32).
 * With `WABOROS_JIT_WALK_CHECK=1`, `dispatch` first runs `walk.check`'s assertions ("The walk,
   roots and a collection"), as `_checked` does.
@@ -813,8 +847,15 @@ instance's roots registered (B6).
   * `load` compiles the module with `<target>`, writes a fat file, and calls
     `waboros_module_load`. The engine has the test compiler;
   * `instantiate`, `invoke` and `get` call the C API;
-  * `spectest`'s memory, table and globals come from `waboros_*_new`; host functions are ctypes
-    callbacks of type `waboros_host_fn`.
+  * `spectest` is the runner's `spectest.wasm`, instantiated through the C loader as by every
+    engine (the oracle does the same; it has no imports). Import names are resolved by the shim
+    from the runner's registry (an unknown name or kind is `LinkError`); the C loader checks the
+    types (`WABOROS_E_LINK`). Host functions of the runtime tests are ctypes callbacks of type
+    `waboros_host_fn` (step 3b; amendment A1, 2026-12-02).
+  * **The shim's D34 hazard** (a documented deviation, A13): an asynchronous exception raised
+    after the shim callback's `try` makes ctypes return 0, which reads as success. Each callback
+    catches `BaseException`, sets the text with `waboros_host_message` and returns 13; the case
+    that escapes it is not closed in the shim.
   * `tests.spec.run` runs each `.wast` in its own child, so a C crash costs one file.
     `spec_diff` works unchanged.
   * Expected failures are the target's, copied to `tests/spec/xfail/cloader-<target>.txt`.
@@ -852,7 +893,7 @@ hand-assembled x86-64 (`build` with backend code), so they are rewritten as WAT 
 imports (step 3's Python budget); the others already use WAT.
 | area | tests |
 |---|---|
-| nested entries | `test_abi.py::test_reentry_inner_trap_reaches_the_host`, `::test_reentry_50_deep`; `test_exit_record.py::test_exit_record_names_the_caller_and_survives_nested_entries`; `test_gc_nested.py::test_nested_entry_from_a_service` |
+| nested entries | `test_abi.py::test_reentry_inner_trap_reaches_the_host`, `::test_reentry_50_deep`; `test_exit_record.py::test_exit_record_names_the_caller_and_survives_nested_entries` (step 5: it needs the walk's sites and a `throw`, A9); `test_gc_nested.py::test_nested_entry_from_a_service` |
 | interrupts | `test_abi.py::test_interrupt_from_another_thread`, `::test_interrupt_is_consumed_in_every_context_of_the_store`; `test_gc_collect.py::test_an_interrupt_does_not_cut_a_collection` |
 | host errors | `test_abi.py::test_host_exception_surfaces_as_itself` (inside a nested entry), `::test_a_host_that_never_writes_its_status_fails` (as the shim test, "Host calls"); `test_exceptions.py::test_a_host_trap_14_is_a_host_error_never_status_14` |
 | stacks | `test_abi.py::test_native_stack_overflow_capped_by_a_small_thread_stack`, `::test_value_stack_overflow` |
@@ -860,7 +901,7 @@ imports (step 3's Python budget); the others already use WAT.
 | references | `test_tables.py::test_externref_round_trip`, `::test_funcref_out_and_back_in`; `test_gc_collect.py::test_handles_keep_their_identity`, `::test_released_handles_are_reclaimed`, `::test_held_handles_survive_the_release_of_others`, `::test_host_values_are_freed_and_reused_lowest_first`; `test_gc_roots.py::test_an_imported_global_is_a_root`, `::test_a_table_imported_by_two_instances_is_visited_once`, `::test_a_failed_instantiation_leaves_its_globals_roots` |
 | collector | `test_gc_collect.py::test_growth_doubles_never_shrinks_and_flips`, `::test_a_collector_trap_loses_the_store`, `::test_lost_store_does_not_resume_wasm`, `::test_tables_are_roots_in_batches_and_funcref_tables_are_not` |
 | threads | `test_memory64.py::test_another_thread_is_refused_while_a_host_import_runs` |
-| boundary | D71's distinctness: a file re-labelled with another compiler version (E1) loads with its own copy, and the two contexts' `HOST_BRIDGE` differ. The Win64 `entry` bytes and a file's `win64` bridge calling `dispatch` through an `ms_abi` function on Linux x86-64, as `tests/sljit/test_win64_bridge.py` does |
+| boundary | D71's distinctness (step 6, with mixed stores, A9): a file re-labelled with another compiler version (E1) loads with its own copy, and the two contexts' `HOST_BRIDGE` differ. The Win64 `entry` bytes and a file's `win64` bridge calling `dispatch` through an `ms_abi` function on Linux x86-64, as `tests/sljit/test_win64_bridge.py` does |
 
 ### Acceptance commands
 1. `cmake -S native -B build/native && cmake --build build/native && ctest --test-dir build/native`:
@@ -880,6 +921,16 @@ imports (step 3's Python budget); the others already use WAT.
    * `gc/` and `exceptions/` also with `WABOROS_JIT_GC_STRESS=1` and `WABOROS_JIT_GC_POISON=1`;
    * Linux aarch64 native: the same for the aarch64 engines;
    * macOS and Windows, both architectures: `cloader-jit-<arch>`, guard and explicit.
+   * **Before step 5** (A7): the walk is `gc.c`'s, so `WABOROS_JIT_WALK_CHECK=1` applies to the
+     Python side only.
+   * **Step 3's part** (A6): `tests/cloader/step3.txt`, written by `python -m tests.cloader.step3`,
+     is the claimed files of `jit-x86_64` minus the `gc/` and `exceptions/` files that have a module
+     needing the GC heap (240 files, 64 565 commands at the pinned suite). Five files outside those
+     directories have such a module (`bulk-memory/table_init`, `memory64/table_init64`, `instance`,
+     `ref_null`, `type-rec`); their heap-module commands and the commands that follow from them are
+     in `tests/cloader/step3-xfail.txt`, each naming "S0017 step 5". These are temporary C-loader
+     entries (the Python oracle has none on these files), and step 5 removes them. `spec_diff` must
+     be empty on the 235 files that have no xfail entry.
 4. `uv run pytest tests/cloader/test_corpus.py`: 0 files outside their class, on Linux x86-64
    and aarch64 (the reader is OS-independent). Explicit files from step 1, all files from step 4.
 5. **The committed files** (P1's regenerated set, Decision 7), through the shim and `waboros_run`,
@@ -930,7 +981,8 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 | 0 | `native/CMakeLists.txt` restructured; `WABOROS_SLJIT`, `WABOROS_LOADER`, `WABOROS_LOADER_SHARED`; an empty loader and `waboros_run`; the consumer check; MSVC confirmed; a `cloader` CI job on the six runners | implementer | items 1-2 on the six rows | cmake ~100, CI ~70 |
 | 1 | The reader (`read.c`, `sha256.c`), the frozen lookup, both dumpers, `--dump`/`--check`, the shim's reader part, the corpus test with its classes and `cases.py` (needs P1 and P2); no executable memory, no handler: copies kept as bytes | implementer | item 4 on explicit files, both architectures | C ~1 350, Python ~600 |
 | 2 | Linux: executable memory, `entry`/`sp_stub` bytes tied to `entry.py`, trampoline copies, locks and the store claim, calls without imports; the engines | jit-engineer, then reviewer | `uv run python -m tests.spec.run --engine cloader-jit-x86_64 --xfail tests/cloader/step2-xfail.txt $(cat tests/cloader/step2.txt)` (the `.wast` files whose modules import nothing, listed by the step from the converted JSON) passes, and the same for `cloader-jit-sljit-x86_64`, explicit | C ~900, Python ~300 |
-| 3 | Instantiation and linking complete: `dispatch` (D75), host externs, globals, references at the API, libcalls, memory64, interrupts, stack limits, exceptions without the heap | jit-engineer, then reviewer | item 3 (Linux x86-64, explicit) without `gc/` and the heap-using `exceptions/`; `spec_diff` empty; the non-GC runtime tests (the `test_abi.py` ones rewritten as WAT) | C ~1 000, Python ~400 |
+| 3a | Linking, libcalls and references at the API: the import match (as `link.py`; A5), shared memories and tables with their users, globals, tags and function records of imports, exported imports, the six libcalls behind `dispatch` (memory.grow with the i64 move, table.grow, table.init, elem.drop, memory.init, data.drop), every element segment's items at instantiation, host words (`waboros_extern_word`/`_host`) and the reference checks of `waboros_call`, exceptions without the heap; the shim resolves import names (`spectest` as a module, A1); `step3.py`, `step3.txt`, `step3-xfail.txt` and `test_step3_files.py` replace step 2's | jit-engineer, then reviewer | `uv run python -m tests.spec.run --engine cloader-jit-x86_64 --xfail tests/cloader/step3-xfail.txt $(cat tests/cloader/step3.txt)` and the same with `--engine cloader-jit-sljit-x86_64`: fail 0, xpass 0, every xfail entry naming "S0017 step 5" or following one (`test_step3_files.py`; item 3, A6); `WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_ARTIFACT=1 uv run python tools/spec_diff.py jit-x86_64 cloader-jit-x86_64 $(grep -vxFf <(sed 's/\.wast:.*//' tests/cloader/step3-xfail.txt) tests/cloader/step3.txt)` and the same with the two engines swapped: 0 commands, and likewise `jit-sljit-x86_64` against `cloader-jit-sljit-x86_64`; `uv run pytest -q tests/cloader`; `python3 tools/check_docs.py` | C ~750, Python ~180 |
+| 3b | Host functions (D75): `waboros_functype` checked exactly (A3), `waboros_host_func`, `dispatch` for host imports ("Host calls" steps 1-5 and 8; A8, A11), the direct call of an exported host import, `waboros_host_message`, `waboros_memory_grow`, `waboros_table_grow`, `waboros_memory_data`; the shim's host callbacks (A13); `tests/cloader/test_runtime.py` with the non-GC rows of "Runtime tests" (the `test_abi.py` ones rewritten as WAT; A9 moves two); ctest `loader_link` (`native/tests/loader/test_link.c`: the committed `v1-d75-host-x86_64-explicit-thin.wbo` with C host functions: the word and `env`, results masked, the record, thunk, `return_call` and libcall paths, host statuses 3, 11, 14 and a private one, a nested call, an interrupt) | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures; `cmake -S native -B build/asan -DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS="-fsanitize=address,undefined,function -fno-sanitize-recover=all" && cmake --build build/asan && ctest --test-dir build/asan -R loader_`: 0 failures; `uv run pytest -q tests/cloader` (with `test_runtime.py`); 3a's spec runs still pass; `python3 tools/check_docs.py` | C ~300 (with the ctest), Python ~370 |
 | 4 | The guard handler on Linux, `broken`, both install orders | jit-engineer, then reviewer | item 3 in guard mode; the chaining ctests; item 4 in full | C ~300 |
 | 5 | GC: heap, records, services, walk, roots, collector driver, `collector_wasm.c`, the switches; the three GC builds | jit-engineer, then reviewer | items 3 (`gc/`, `exceptions/`, switches, walk check) and 6; the GC runtime tests | C ~1 200 |
 | 6 | Linux aarch64 (native, QEMU with BTI), mixed stores, `make_files.py`, the committed files, CoreMark (`run_coremark_jit.py` takes a `.wbo`), sanitizers, fuzz job; the `ms_abi` Win64 test | runner + jit-engineer, then reviewer | items 3, 5, 7, 8, 9 on Linux, both architectures | C ~200, Python ~150, CI ~120 |
@@ -1178,3 +1230,19 @@ When approved and implemented:
   (`os_stack_bounds` returns none elsewhere until steps 7-8); macOS x86-64 failed on it. cibuildwheel's
   `test-sources` carry `native/loader/entry.c` for `test_entry_bytes.py` (Android failed without it).
   `test_store.py` skips off x86-64 instead of failing under `WABOROS_JIT_REQUIRE=1` (the `arm64` job).
+* 2026-12-02: step 3's plan approved by the maintainer, with amendments A1-A13 (docs only, before any code):
+  A1 `spectest` is the runner's `spectest.wasm` instantiated through the C loader ("The harness"); A2
+  `waboros_memory_new`, `_table_new`, `_global_new`, `_global_set`, `_table_get` and `_table_set` deferred to the
+  first step whose tests need them ("C API"); A3 `waboros_functype` (type bytes, nullable abstract references only)
+  must equal the import's type, else `WABOROS_E_LINK`, a deliberate difference from Python's `link.py`, which checks
+  no host function's type (Wasmtime does; D76); A4 an extern with `inst` NULL is host-made; A5 exported imports:
+  the exporter's declared type, the origin's object; A6 step 3's list `step3.txt` (240 files), heap-module commands
+  and their follow-ons xfail naming "S0017 step 5" (temporary, removed by step 5; the oracle has none), `spec_diff`
+  empty on the 235 files without an xfail entry ("Acceptance commands", item 3); A7 the walk check on the Python
+  side only before step 5; A8 the text of a 13 with nested calls ("Host calls"); A9 D71's distinctness test moves
+  to step 6 and `test_exit_record_names_the_caller_and_survives_nested_entries` to step 5 ("Runtime tests"); A10
+  `waboros_extern_word` returns 0 without room, `waboros_extern_host` NULL for no live word; A11 a failed host
+  reference result is 13 with `to_raw`'s reason; A12 the resource messages copied from Python (not a contract); A13
+  the shim's D34 hazard a documented deviation ("The harness"). Step 3 is split into 3a (linking, libcalls,
+  references; the spec suite) and 3b (host functions, the runtime tests, ctest `loader_link` under ASan/UBSan),
+  each followed by an independent reviewer ("Plan of steps").
