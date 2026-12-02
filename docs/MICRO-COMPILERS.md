@@ -2,15 +2,16 @@
 title: Micro-compilers - what they are and why
 kind: reference
 status: draft
-updated: 2026-11-24
+updated: 2026-12-02
 ---
 
 # Micro-compilers: what they are and why
 
 A note from the maintainer's discussion, for the orchestrator. It explains the idea behind ROADMAP
 open question 14 so that later steps keep the doors open. **Nothing here is approved for
-implementation**: building it needs its own spec. Until then it only constrains how today's work is
-done ("Rules for now" below).
+implementation**: building it needs its own spec, now [S0020](specs/S0020-c-micro-compiler.md)
+(approved 2026-12-02, D78), which takes precedence over this note. Until it is implemented this note
+only constrains how today's work is done ("Rules for now" below).
 
 ## The idea in one paragraph
 
@@ -98,7 +99,12 @@ exact `compiler` string.
 | `targets/pyc/*` | another target; its output is Python source |
 
 Estimate: one micro-compiler = core ~2 000 + one backend ~1 200-1 500 = about 3-3.5k lines in
-Zig/C/Rust (without SIMD; with it core ~2 300 + one backend ~1 700-2 000, about 4-4.3k). The compiler side imports neither `ctypes` nor `mmap` today: keep it that way.
+Zig/C/Rust (without SIMD; with it core ~2 300 + one backend ~1 700-2 000, about 4-4.3k). *Superseded
+(2026-12-02):* that count predates exceptions, GC, memory64, the boundary and the frontend's growth.
+S0020 "Inventory" estimates **12-17k lines of C** (an estimate, not a measurement): about 5 000 lines
+of architecture-neutral Python core and 3 800 of backend for both architectures (`wc -l`, 2026-12-02),
+times 1.5-2, the ratio taken from S0017 step 1's reader (about 1 480 lines of C for 790 of Python,
+1.9x); S0020 records the real count per step. The compiler side imports neither `ctypes` nor `mmap` today: keep it that way.
 
 ## Requirements on a micro-compiler module
 
@@ -123,8 +129,8 @@ cross-compilation.
 
 The strongest reason for a micro-compiler delivered as wasm is the Python package itself, which
 stays pure Python (`py3-none-any`, never a binary wheel):
-1. The wheel carries `<arch>.wasm` (or a precompiled `.wbo`; which one is ROADMAP "Next" (6)
-   item (c)) as data.
+1. The wheel carries `<arch>.wasm` as data (decided, delivery (a): maintainer, 2026-12-02, S0020
+   Q1, D78; no precompiled `.wbo` is shipped, it exists only as the local cache).
 2. On the first use on a machine, the Python JIT compiles that wasm once to a native `.wbo` and
    caches it (expected about a second for a few hundred KB of compiler at the Python JIT's
    0.6-0.8 MB/s; to be measured).
@@ -132,7 +138,7 @@ stays pure Python (`py3-none-any`, never a binary wheel):
    the Python JIT.
 
 Shipping a ready `.wbo` saves that first second, but ties the wheel to the exact compiler string
-until phase 6. A shipped `.wbo` also emits code for the context ABI it was built against: when the runtime moves to another `ctx_abi_version` (or a GC-related `features_required` bit), its files no longer match the store's GC heap and collector and are refused, so the runtime must then rebuild the micro-compiler from the `.wasm` (an argument for shipping `.wasm` and keeping `.wbo` only as the cache; maintainer, 2026-11-24). Where no executable memory exists (Pyodide, iOS, MDWE) neither the Python JIT nor a
+until phase 6. A shipped `.wbo` also emits code for the context ABI it was built against: when the runtime moves to another `ctx_abi_version` (or a GC-related `features_required` bit), its files no longer match the store's GC heap and collector and are refused, so the runtime must then rebuild the micro-compiler from the `.wasm` (an argument for shipping `.wasm` and keeping `.wbo` only as the cache; maintainer, 2026-11-24; decided so on 2026-12-02, D78). Where no executable memory exists (Pyodide, iOS, MDWE) neither the Python JIT nor a
 micro-compiler can run and `pyc` remains. Bootstrapping through an interpreter (wasm3, `pyc`) is
 for hosts without the Python JIT but with executable memory (a C loader without an embedded
 compiler); for the Python package the bootstrap is the Python JIT. The native C variant needs no bootstrap at all: there the micro-compiler is compiled into the C loader for the loader's own architecture (ROADMAP "Next" (6) item (c)), and the wasm form matters only for the other hosts. The other reasons below

@@ -2,7 +2,7 @@
 title: Decisions
 kind: log
 status: current
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Decisions
@@ -1914,3 +1914,34 @@ generation-checked handles, `serialize(fat=True)`, signed-and-unsigned integer r
 loader gets no public API now (S0017 Decision 1); the Python API promises nothing the
 language-neutral core cannot give. The rule in CLAUDE.md is amended: the public API is worked on only
 through its approved spec. WASI and the CLI keep their own specs.
+
+### D78. The micro-compiler (S0020)
+Status: accepted (maintainer, 2026-12-02: S0020 approved; not implemented yet) · Date: 2026-12-02 · Supersedes: — · Evidence: [S0020](specs/S0020-c-micro-compiler.md) ("Open questions", the maintainer's answers)
+
+ROADMAP "Next" (6) condition (c): the compiler the C loader embeds is our JIT core and frontend
+rewritten in C99 under `native/micro/`, generating code through a `static inline` backend interface
+whose main implementation is sljit (D68), built natively (embedded through S0017's `compiler.h`) and
+to wasm from the same sources. The answers to S0020's open questions:
+* **Q1, delivery on the Python side: (a)**. One `.wasm` per architecture in the wheel, statically
+  linked; `.wbo` only as the local cache, never shipped (a shipped `.wbo` is tied to the compiler
+  string and the context ABI). Rejected: (b) a shipped `.wbo`; (c) several modules (core plus a
+  backend per architecture), revisited only when riscv64 makes a third copy of the core measurable.
+* **Q2, sljit for a non-host architecture inside wasm: (b) with the upstream proposal deferred**.
+  Our small patch set over the pin (word type, no `cpuid` on wasm, no-op flush and W^X, pinned
+  feature macros) is carried for now; proposing it upstream waits until the maintainer can make the
+  contribution (ROADMAP backlog, "sljit patches upstream").
+* **Q3, how the compiler is fed: (a)**. The core reads wasm directly (a C decoder and validator, no
+  HIR in C); one entry point takes wasm bytes and returns `.wbo` bytes, the same for the Python
+  runtime (the wasm build's export) and the C loader (`compiler.h`).
+* **Q4, size**: sizes recorded from step 0; no ceiling until step 6, when the whole core exists.
+* **Q5, oracle**: files identical to `jit-sljit-<arch>`'s (compiler string excluded) as the gate of
+  steps 0-6; behaviour (spec parity through files, D68) from step 7, D67's pre-pass, and as the final
+  acceptance.
+* **Q6, name**: target `jit-micro-<arch>`; `<version>` from CMake plus a digest of `native/micro/`
+  and the sljit pin; the same compiler string from the native and the wasm build.
+* **Q7, plan**: S0020's steps 0-10 in that order, all before the final freeze of v1 (SIMD and GC
+  included: the committed files and the spec suite need them); riscv64 after step 10.
+* Size estimated at 12-17k lines of C (S0020 "Inventory", an estimate), superseding
+  MICRO-COMPILERS.md's 4-4.3k. Rejected (S0020 "Alternatives considered"): keeping only the Python
+  core, hand-written C ports, Zig or Rust, copy-and-patch, the C loader running the compiler as
+  wasm, the wasm -> C -> `cc` route, linking with the system linker.
