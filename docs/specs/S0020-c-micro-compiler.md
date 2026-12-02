@@ -333,6 +333,7 @@ tests, a `reviewer` after steps 4, 6 and 10.
      requires and survives any change, but localises a bug only to a spec command.
    * Recommendation: (a) for steps 0-6 as the per-step gate on the `jit_dump.py` lists, with the
      compiler string excluded; (b) from step 7 and as the final acceptance.
+   * **Answer (maintainer, 2026-12-02): as recommended.**
 6. **The compiler string and target name** (not in the brief's list; needed by step 0):
    `jit-micro-<arch>` or another token, and how a C build writes `<version>`. Recommendation: the
    token above, a CMake-supplied version plus a digest over `native/micro/` and the sljit pin, as
