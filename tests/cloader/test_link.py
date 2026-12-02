@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from tests.cloader import shim
-from tests.jit import need
+from tests.jit import native, native_jit, need
 from tests.spec.engine import LinkError
 from tests.watcache import wat2wasm
 
@@ -41,7 +41,8 @@ def engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> A
     if request.param == "python":
         from tests.spec.target_engine import TargetEngine
 
-        return TargetEngine("jit-x86_64")
+        native(native_jit())  # skips where this machine has no JIT (armv7l, i686, ...)
+        return TargetEngine(native_jit())  # the oracle runs on any JIT row; the C loader on x86-64
     need(shim.LIB, "build/native's loader library (S0017)")
     if shim.MACHINE != 62:
         pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
