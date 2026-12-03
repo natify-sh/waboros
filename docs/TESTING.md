@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Testing
@@ -146,6 +146,17 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   `test_entry_bytes.py` ties `native/loader/entry.c` to `entry.py`; `test_store.py` checks the one-thread
   rule, deep recursion (trap 5 on the main thread and a 256 KiB thread) and `waboros_store_interrupt`;
   ctest `loader_entry` runs `entry` and `sp_stub` on hand-assembled C entries.
+  S0017 step 3b: `test_runtime.py` re-runs the non-GC runtime scenarios of `tests/jit` through the C loader as
+  WAT with Python host functions (nested entries, interrupts in every context, host exceptions surfacing as
+  themselves, the shim's catch-all callback (A13), value-stack overflow, i64 memory moves from wasm, from the
+  host and in a nested entry, table64 growth and its cap, externrefs and funcrefs at the API, the one-thread
+  rule while a host import runs); `test_link.py` compares linking with the Python loader (`native_jit()`).
+  ctest `loader_link` serves the committed `v1-d75-host-x86_64-explicit-thin.wbo` with C host functions (the
+  import's own function and `env`, masked results, the record, thunk, `return_call` and libcall paths, host
+  statuses 3, 11, 14, a private one and 13 with and without a text, a type that is not exactly the import's,
+  a nested call, an interrupt). Sanitizers (item 8): here, GCC `address,undefined` builds `build/asan`, runs
+  `ctest -R loader_` and, with GCC's runtimes preloaded, the step-3 list through the shim (LESSONS 171); CI's
+  `sljit` job installs Clang's sanitizer runtime and runs `ctest -R loader_` with `address,undefined,function`.
   `tests/jit/test_host_word.py` (D75): the word a host receives, per import (`call`,
   `call_indirect`, `return_call`), libcall and nested entry, on the machine's JIT and each
   development compiler of its architecture, in-process and through files; the Win64 bridges of the

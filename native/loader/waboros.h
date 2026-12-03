@@ -72,7 +72,7 @@ typedef struct {
 int waboros_store_new(waboros_engine *, const waboros_store_config *, waboros_store **, waboros_error *);
 void waboros_store_free(waboros_store *);
 /* S0014 step 7: `imports` in the module's import order, each an export of an instance of this store
- * (host externs: step 3b), checked as runtime/link.py (WABOROS_E_LINK). A trap in a segment or the
+ * or a host function of it, checked as runtime/link.py (WABOROS_E_LINK). A trap in a segment or the
  * start function: WABOROS_E_TRAP, the instance stays in the store and is not returned. */
 int waboros_instantiate(waboros_store *, waboros_module *, const waboros_extern *imports, size_t n,
                         waboros_instance **, waboros_error *);
@@ -87,6 +87,28 @@ void waboros_store_interrupt(waboros_store *); /* any thread */
  * waboros_extern_host: the pointer of a live host word, else NULL. */
 uint64_t waboros_extern_word(waboros_store *, void *host);
 void *waboros_extern_host(waboros_store *, uint64_t word);
+
+/* ---------------------------------------------------------------- host functions (step 3b, D75) */
+/* A host function: arguments in slots[0..n), results written over them; returns its status: 0, a
+ * trap code (1-10, 12, 16-18) or 13 with a text from waboros_host_message. Any other status becomes
+ * 13 ("host function returned status N"); a reference result is checked as a waboros_call argument. */
+typedef int32_t (*waboros_host_fn)(void *env, uint64_t *slots);
+/* params, then results: 0x7F i32, 0x7E i64, 0x7D f32, 0x7C f64, 0x7B v128, 0x70 funcref, 0x6F
+ * externref; an import takes the function only if its type is exactly this (A3) */
+typedef struct {
+	uint32_t nparams, nresults;
+	const uint8_t *types;
+} waboros_functype;
+/* a host-made extern: `inst` NULL, `index` the store's host function number (A4) */
+int waboros_host_func(waboros_store *, waboros_host_fn, void *env, const waboros_functype *, waboros_extern *,
+                      waboros_error *);
+void waboros_host_message(waboros_store *, const char *msg); /* in a host function: its 13's text */
+/* host-side operations under the one-thread rule (WABOROS_E_THREAD); `old`: ~0 (i32: 0xFFFFFFFF)
+ * when the grow fails, as memory.grow and table.grow do */
+int waboros_memory_grow(waboros_store *, const waboros_extern *, uint64_t delta, uint64_t *old, waboros_error *);
+int waboros_table_grow(waboros_store *, const waboros_extern *, uint64_t delta, uint64_t init, uint64_t *old,
+                       waboros_error *);
+int waboros_memory_data(waboros_store *, const waboros_extern *, uint8_t **base, uint64_t *size);
 
 #ifdef __cplusplus
 }

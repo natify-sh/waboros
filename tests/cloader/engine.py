@@ -5,8 +5,8 @@ writes a fat file, the C loader loads, instantiates and calls it in-process thro
 
 Explicit bounds (guard files are step 4). Imports are other instances' exports, resolved here by
 name from the runner's registry (`spectest` is its module, S0017 A1) and checked by the C loader;
-host functions are step 3b. References: null, the funcrefs the C loader returns, and host values
-(`ExternRef`, `HostRef`) as host words."""
+the spec suite has no host functions (`test_runtime.py` has them). References: null, the funcrefs
+the C loader returns, and host values (`ExternRef`, `HostRef`) as host words."""
 
 import os
 from collections.abc import Callable, Mapping, Sequence
