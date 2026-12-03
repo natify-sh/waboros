@@ -302,6 +302,21 @@ jobs:
       - run: cmake -S native -B build/native
       - run: cmake --build build/native
       - run: ctest --test-dir build/native --output-on-failure
+      # S0017 item 8: the loader's ctests under Clang's sanitizers with `function` (host functions are called
+      # through pointers); the runner image lacks Clang's sanitizer runtime (LESSONS 171): its package first
+      - run: |
+          v=$(clang -dumpversion | cut -d. -f1)
+          sudo apt-get update -q && sudo apt-get install -y -q "libclang-rt-$v-dev"
+          cmake -S native -B build/asan -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined,function -fno-sanitize-recover=all"
+          cmake --build build/asan
+          ctest --test-dir build/asan -R loader_ --output-on-failure
+      # the same under GCC's sanitizers (address, undefined; GCC has no `function`)
+      - run: |
+          cmake -S native -B build/asan-gcc -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          cmake --build build/asan-gcc
+          ctest --test-dir build/asan-gcc -R loader_ --output-on-failure
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with: { cache-python: true }
       - run: uv sync --python 3.13

@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # S0017 The C reference loader
@@ -371,7 +371,10 @@ typedef struct { uint32_t nparams, nresults; const uint8_t *types; } waboros_fun
   Linking checks the exporter's declared type (as `link.py`, `_tidx(src.module, idx)`) and uses the
   origin's object (current size, declared maximum). `waboros_call` on it runs the origin; for a host
   function, the function directly (claim, depth and the status mapping of "Host calls"), as
-  `JitInstance.call` does.
+  `JitInstance.call` does. A recorded deviation (review of step 3b): unlike Python's raw call of
+  the host function, this direct call masks i32/f32 results and checks reference results as
+  `dispatch` does on the wasm path; safe, and consistent with that path. It never consumes the
+  interrupt words: only an outermost JIT entry does.
 * **Host words** (A10): `waboros_extern_word` returns 0 when the store has no room (2³⁰ − 1 host
   values); `waboros_extern_host` returns NULL for a word that is no live host word.
 * `waboros_host_message` sets the text of the current host call's 13 ("Host calls"); `waboros_memory_grow`
@@ -383,7 +386,9 @@ typedef struct { uint32_t nparams, nresults; const uint8_t *types; } waboros_fun
 * **Resource messages** (A12, not a contract): the C loader copies the Python runtime's texts for
   a table or memory it cannot allocate ("out of memory (failed to allocate N bytes)", "failed to
   reserve N bytes", "memory minimum size of N pages exceeds memory limits"), since
-  `test_huge_table_minimum_is_out_of_memory` compares them.
+  `test_huge_table_minimum_is_out_of_memory` compares them. A host function's reference result
+  that fails its check (A11) gets one generic text ("a host function's reference result does not
+  match its type"), not `to_raw`'s reason for the case: the status (13) is the contract.
 
 ### Host calls (D75)
 Every import word and every libcall and GC-service word in use holds the address of one static
@@ -427,7 +432,9 @@ what `Instance._host` and its callback do (`instance.py`, `_host`):
   "host function returned status 13"; `waboros_call` returns it in `msg` (truncated). With nested
   calls (A8): `dispatch` clears the text before it calls `f`, and a `waboros_call` that returns
   `WABOROS_E_HOST` hands the text out and clears it, so an outer host function that returns 13
-  without a message of its own gets the default text, never an inner call's.
+  without a message of its own gets the default text, never an inner call's. So a host function
+  sets its text last, just before it returns 13: a text set before a nested call is cleared by the
+  inner `dispatch`. `waboros_host_message` from a thread that is not the store's owner is ignored.
 * **D34 at the C boundary**: the status is `f`'s return value and `dispatch` writes it, so a host
   that never writes its status cannot exist in C. The hazard moves to the shim: an exception that
   escapes a ctypes callback makes it return 0. **Shim rule**: each callback catches every
@@ -1284,3 +1291,27 @@ When approved and implemented:
   `/fsanitize=address` with step 8, musl plain tests (item 8, rows 3b and 8).
 * 2026-12-03: step 9 adds a fully static musl build of `waboros_run` (maintainer): the loader itself is a static
   library everywhere, libc is dynamic except in this build; on glibc a fully static build is not a default.
+* 2026-12-03: step 3b done (Linux x86-64, explicit): `waboros_host_func` with `waboros_functype` checked exactly at
+  linking (A3), `dispatch` for host imports through the importer's type ("Host calls" steps 1-5 and 8: the nested
+  frame above the slots, the text cleared before the call and handed out once (A8), reference results checked
+  (A11), i32/f32 results masked, statuses outside 0, 1-10, 12, 13, 16-18 made 13), host imports' records naming the
+  module's thunk, the direct call of a host extern or an exported host import, `waboros_host_message`,
+  `waboros_memory_grow`, `waboros_table_grow` (its initial value checked) and `waboros_memory_data` under the
+  one-thread rule; the shim's host callbacks (A13). `tests/cloader/test_runtime.py` (29 tests after the review fixes: the non-GC rows of
+  "Runtime tests" as WAT, plus a direct and a re-exported host import) and ctest `loader_link`
+  (`native/tests/loader/test_link.c`, the committed host-import file, every case of row 3b). Numbers: ctest 10/10;
+  the GCC `address,undefined` build: `ctest -R loader_` 6/6, the step-3 list through it in the shim (pass 63 269,
+  fail 0, xfail 66, no report) and `test_runtime.py`, `test_store.py`, `test_link.py` through it (39 passed); both
+  engines on `step3.txt`: pass 63 269, fail 0, xfail 66; `pytest -n 4`: 1 588 passed, 121 skipped. A CI step in job
+  `sljit` installs `libclang-rt-<v>-dev` and runs `ctest -R loader_` with Clang `address,undefined,function` (not run
+  here: no Clang sanitizer runtime, LESSONS 171). Size, with the review fixes: C +403/-26 with the 150-line ctest (estimate about 300), Python +578/-2 (about
+  370; `test_runtime.py` 486 of it).
+* 2026-12-03: step 3b review fixes: a direct host call (a host extern or an exported host import) that returns 12
+  no longer clears the interrupt words (only an outermost JIT entry consumes them; `test_runtime.py` has the
+  case); `waboros_host_message` ignores another thread; linking reads an import's function type only for a
+  function import; the unreachable exported-import branch of `call_func` is removed; the shim's callback cannot
+  leak an exception, checks the result count, and `instantiate` re-raises a host start function's exception.
+  Added tests: A8's nested default text (`loader_link`), A11's funcref and externref results, A3 for reference
+  types, f32 masking and a v128 host type, `waboros_table_grow`'s initial value, a host start function, the direct
+  call's reference check. A5 and A12 record the direct call's checks and the generic A11 text, and "Host calls"
+  says to set the text last.

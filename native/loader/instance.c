@@ -60,10 +60,17 @@ typedef struct {
 	uint8_t has_max;
 	Users users;
 } Tab;
-typedef struct { /* a function import's origin: a defined function of another instance */
+typedef struct { /* a function import's origin: a defined function of another instance, or (in
+                   NULL) host function f of the store */
 	waboros_instance *in;
 	uint32_t f;
 } Fn;
+typedef struct { /* a host function (waboros_host_func): its type as value types, params first */
+	waboros_host_fn fn;
+	void *env;
+	uint32_t np, nr;
+	VT *v;
+} Host;
 
 struct waboros_store {
 	waboros_engine *eng;
@@ -81,6 +88,8 @@ struct waboros_store {
 	size_t ninst, capinst;
 	void **hosts; /* host values: word (h << 2) | 2 is hosts[h - 1] (`_host_word`) */
 	size_t nhosts, caphosts;
+	Host *hfn; /* host functions: extern {FUNC, i, NULL} is hfn[i] */
+	size_t nhfn, caphfn;
 	char msg[200]; /* the text of the last status 13 */
 };
 
@@ -183,6 +192,8 @@ void waboros_store_free(waboros_store *s) {
 	for (i = 0; i < s->ninst; i++) inst_free(s->inst[i]);
 	free(s->inst);
 	free(s->hosts);
+	for (i = 0; i < s->nhfn; i++) free(s->hfn[i].v);
+	free(s->hfn);
 	os_unmap(s->vstack, s->vbytes);
 	os_lock_free(s->lock);
 	free(s);
@@ -321,9 +332,14 @@ static uint64_t native_budget(waboros_store *s, uint64_t sp) {
 
 static int status_error(waboros_store *s, waboros_instance *in, int32_t st, waboros_error *e) {
 	uint32_t u = (uint32_t)st;
-	if (u == S_HOST) return fail(e, WABOROS_E_HOST, s->msg[0] ? s->msg : "host function returned status 13");
+	if (u == S_HOST) { /* A8: the text is handed out and cleared */
+		fail(e, WABOROS_E_HOST, s->msg[0] ? s->msg : "host function returned status 13");
+		s->msg[0] = 0;
+		return WABOROS_E_HOST;
+	}
 	if (u == S_INTERRUPT) {
-		if (s->active == 1) { /* the outermost entry consumes every request made so far */
+		if (in && s->active == 1) { /* the outermost JIT entry consumes every request made so far; a
+		                               host function called directly (`in` NULL) never does */
 			size_t i;
 			os_lock(s->lock);
 			for (i = 0; i < s->ninst; i++) ((volatile uint64_t *)s->inst[i]->ctx)[W_INTERRUPT] = 0;
@@ -355,7 +371,6 @@ static int call_func(waboros_store *s, waboros_instance *in, uint32_t f, uint64_
 	int32_t st;
 	int took, code = WABOROS_OK;
 	if (nslots < n) return fail(e, WABOROS_E_ARG, "fewer slots than the arguments or the results");
-	if (f < m->nfimp) return fail(e, WABOROS_E_LINK, "an exported import: S0017 step 3");
 	if (!rt) return fail(e, WABOROS_E_INTERNAL, "no runtime entry for this host (S0017 steps 6-8)");
 	if (!claim(s, &took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
 	s->entered = 1;
@@ -383,7 +398,6 @@ static int call_func(waboros_store *s, waboros_instance *in, uint32_t f, uint64_
 		goto out;
 	}
 	memcpy((void *)(uintptr_t)frame, slots, 8 * (size_t)np);
-	s->msg[0] = 0;
 	st = waboros_enter(rt->entry, in->ctx, (uint64_t *)(uintptr_t)frame, addr(in->mod->code) + func_offset(m, f));
 	if (st) code = status_error(s, in, st, e);
 	else memcpy(slots, (void *)(uintptr_t)frame, 8 * (size_t)nr);
@@ -483,22 +497,72 @@ static int ref_ok(waboros_store *s, waboros_module *m, VT t, uint64_t v) {
 	return 0;
 }
 
+/* A host function's call ("Host calls (D75)" steps 3-5, A8, A11): the text cleared, f called, on
+ * status 0 each reference result checked as `to_raw` and i32/f32 results masked (slots stay
+ * zero-extended); a status outside 0, 1-10, 12, 13, 16-18 becomes 13. `h` is a copy: f may add
+ * host functions to the store. `m`: the module of `rs` (an importer's type), NULL for the host's. */
+static int32_t host_run(waboros_store *s, Host h, waboros_module *m, const VT *rs, uint32_t nr, uint64_t *slots) {
+	uint32_t i, k = 0;
+	int32_t st;
+	char t[64];
+	s->msg[0] = 0;
+	st = h.fn(h.env, slots);
+	if (st == 0) {
+		for (i = 0; i < nr; k += rs[i].k == V128 ? 2 : 1, i++) {
+			if (rs[i].k == 0 && !ref_ok(s, m, rs[i], slots[k])) {
+				waboros_cpy(s->msg, sizeof s->msg, "a host function's reference result does not match its type");
+				return S_HOST;
+			}
+			if (rs[i].k == 0x7F || rs[i].k == 0x7D) slots[k] &= M32;
+		}
+		return 0;
+	}
+	if ((st >= 1 && st <= 10) || st == S_INTERRUPT || st == S_HOST || (st >= 16 && st <= 18)) return st;
+	snprintf(t, sizeof t, "host function returned status %ld", (long)st);
+	waboros_cpy(s->msg, sizeof s->msg, t);
+	return S_HOST;
+}
+
+/* an exported host import, or a host extern, called by the host: the function itself, as
+ * `JitInstance.call` (claimed by the caller) */
+static int call_host(waboros_store *s, uint32_t hi, uint64_t *slots, size_t nslots, waboros_error *e) {
+	Host h = s->hfn[hi];
+	uint32_t np = slots_of(h.v, h.np), nr = slots_of(h.v + h.np, h.nr), depth = s->depth;
+	int32_t st;
+	if (nslots < (np > nr ? np : nr)) return fail(e, WABOROS_E_ARG, "fewer slots than the arguments or the results");
+	s->entered = 1;
+	s->depth++;
+	st = host_run(s, h, NULL, h.v + h.np, h.nr, slots);
+	s->depth = depth;
+	if (!st) return WABOROS_OK;
+	return status_error(s, NULL, st, e);
+}
+
 int waboros_call(waboros_store *s, const waboros_extern *fn, uint64_t *slots, size_t nslots, waboros_error *e) {
 	Fn o;
-	const Ty *t;
-	uint32_t i, k = 0;
+	const VT *ps;
+	uint32_t i, k = 0, np;
+	waboros_module *pm;
 	int took, code = WABOROS_OK;
 	memset(e, 0, sizeof *e);
-	if (!fn || fn->kind != WABOROS_EXTERN_FUNC || !fn->inst || fn->inst->store != s || fn->index >= fn->inst->mod->nfuncs)
+	if (!fn || fn->kind != WABOROS_EXTERN_FUNC || (fn->inst && (fn->inst->store != s || fn->index >= fn->inst->mod->nfuncs)))
 		return fail(e, WABOROS_E_ARG, "not a function of this store");
 	if (!claim(s, &took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
-	o = origin(fn->inst, fn->index); /* the checks read the store: after the claim */
-	t = &o.in->mod->ty[o.in->mod->ftidx[o.f]];
-	if (nslots < slots_of(t->v, t->np)) code = fail(e, WABOROS_E_ARG, "fewer slots than the arguments or the results");
-	for (i = 0; i < t->np && !code; k += t->v[i].k == V128 ? 2 : 1, i++) /* every reference before anything runs */
-		if (t->v[i].k == 0 && !ref_ok(s, o.in->mod, t->v[i], slots[k]))
+	o.in = NULL; /* the checks read the store: after the claim */
+	o.f = fn->index;
+	if (fn->inst) o = origin(fn->inst, fn->index);
+	if (!o.in && o.f >= s->nhfn) {
+		release(s, took);
+		return fail(e, WABOROS_E_ARG, "not a function of this store");
+	}
+	pm = o.in ? o.in->mod : NULL;
+	ps = o.in ? pm->ty[pm->ftidx[o.f]].v : s->hfn[o.f].v;
+	np = o.in ? pm->ty[pm->ftidx[o.f]].np : s->hfn[o.f].np;
+	if (nslots < slots_of(ps, np)) code = fail(e, WABOROS_E_ARG, "fewer slots than the arguments or the results");
+	for (i = 0; i < np && !code; k += ps[i].k == V128 ? 2 : 1, i++) /* every reference before anything runs */
+		if (ps[i].k == 0 && !ref_ok(s, pm, ps[i], slots[k]))
 			code = fail(e, WABOROS_E_TYPE, "a reference argument does not match its parameter's type");
-	if (!code) code = call_func(s, o.in, o.f, slots, nslots, e);
+	if (!code) code = o.in ? call_func(s, o.in, o.f, slots, nslots, e) : call_host(s, o.f, slots, nslots, e);
 	release(s, took); /* no effect once an entry has recorded the owner */
 	return code;
 }
@@ -656,8 +720,8 @@ bad:
 /* Every import and libcall word holds this function ("Host calls (D75)"). The nested-entry rule:
  * an entry during the call starts above its slots. The status is written last (D34). An import
  * word is reached only through the module's host thunk, which the import's record names only for
- * a host function (step 3b): an import from another instance has the origin's record and is called
- * through it (D32), so its word is never called; reached anyway, it gets "invalid word". */
+ * a host function: an import from another instance has the origin's record and is called through
+ * it (D32), so its word is never called; reached anyway, it gets "invalid word". */
 static int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
 	static const uint8_t N[LIBCALLS] = {1, 3, 5, 1, 4, 1}; /* max(arguments, results) */
 	waboros_instance *in = (waboros_instance *)(void *)((uint8_t *)ctx - offsetof(waboros_instance, ctx));
@@ -670,6 +734,13 @@ static int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
 		uint32_t j = word - in->w_lib;
 		s->vsp = addr(slots) + 8 * (uint64_t)(N[j] + ((j == 0 || j == 4) && m->nmems > 1));
 		st = libcall(in, j, slots);
+	} else if (mine && word >= in->w_imp && word < in->w_imp + m->nfimp && !in->fimp[word - in->w_imp].in) {
+		/* a host import, through the importer's type (`_host`, `_ref_host`) */
+		uint32_t i = word - in->w_imp;
+		const Ty *t = &m->ty[m->ftidx[i]];
+		uint32_t np = slots_of(t->v, t->np), nr = slots_of(t->w, t->nr);
+		s->vsp = addr(slots) + 8 * (uint64_t)(np > nr ? np : nr);
+		st = host_run(s, s->hfn[in->fimp[i].f], m, t->w, t->nr, slots);
 	} else {
 		waboros_cpy(s->msg, sizeof s->msg, "host call with an invalid word");
 	}
@@ -704,7 +775,18 @@ static int link(waboros_store *s, waboros_module *m, const waboros_extern *im, w
 		const Lim *l;
 		uint32_t count[5];
 		int ok;
-		if (!src) return fail(e, WABOROS_E_LINK, "host externs: S0017 step 3b");
+		if (!src) { /* a host function of this store: its type exactly the import's (A3) */
+			const Host *h = im[i].kind == WABOROS_EXTERN_FUNC && k == WABOROS_EXTERN_FUNC && xi < s->nhfn ? &s->hfn[xi] : NULL;
+			const Ty *t = h ? &m->ty[m->ftidx[j]] : NULL; /* j counts function imports only here */
+			uint32_t q;
+			ok = h && h->np == t->np && h->nr == t->nr;
+			for (q = 0; ok && q < t->np + t->nr; q++) {
+				VT a = q < t->np ? t->v[q] : t->w[q - t->np], b = h->v[q];
+				ok = a.k == b.k && (a.k || (a.nullable == b.nullable && a.heap == b.heap));
+			}
+			if (!ok) return fail(e, WABOROS_E_LINK, "incompatible import type");
+			continue;
+		}
 		if (src->store != s) return fail(e, WABOROS_E_LINK, "an import of another store");
 		sm = src->mod;
 		count[0] = sm->nfuncs, count[1] = sm->ntables, count[2] = sm->nmems, count[3] = sm->nglobals, count[4] = sm->ntags;
@@ -826,7 +908,11 @@ static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in
 	for (i = 0; i < m->nimports; i++) { /* the exporters' objects (link checked them) */
 		uint32_t k = m->ikind[i], j = n[k]++, xi = im[i].index;
 		waboros_instance *src = im[i].inst;
-		if (k == WABOROS_EXTERN_FUNC) in->fimp[j] = origin(src, xi);
+		if (k == WABOROS_EXTERN_FUNC) {
+			in->fimp[j].in = NULL; /* a host function */
+			in->fimp[j].f = xi;
+			if (src) in->fimp[j] = origin(src, xi);
+		}
 		else if (k == WABOROS_EXTERN_TABLE) in->tabs[j] = src->tabs[xi];
 		else if (k == WABOROS_EXTERN_MEMORY) in->mems[j] = src->mems[xi];
 		else if (k == WABOROS_EXTERN_GLOBAL) in->gaddr[j] = src->gaddr[xi];
@@ -842,11 +928,18 @@ static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in
 		if (users_add(&in->mems[i]->users, in, W_FIRST_VAR + 2 * i)) return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
 	for (r = 0; r < m->nrecs; r++) { /* {C entry, type id, context}; an import's: its origin's (D32) */
-		Fn o = origin(in, waboros_ld32(m->b + m->recs_at + 4 * (uint64_t)r));
+		uint32_t f = waboros_ld32(m->b + m->recs_at + 4 * (uint64_t)r);
+		Fn o = origin(in, f);
 		uint64_t *x = &ctx[in->w_rec + RECORD * (uint64_t)r];
-		x[0] = addr(o.in->mod->code) + func_offset(o.in->mod, o.f);
-		x[1] = type_id(o.in->mod, o.in->mod->ftidx[o.f]);
-		x[2] = addr(o.in->ctx);
+		if (o.in) {
+			x[0] = addr(o.in->mod->code) + func_offset(o.in->mod, o.f);
+			x[1] = type_id(o.in->mod, o.in->mod->ftidx[o.f]);
+			x[2] = addr(o.in->ctx);
+		} else { /* a host function: the module's thunk calls its import word through the bridge */
+			x[0] = addr(m->code) + waboros_ld32(m->b + m->thunks_at + 4 * (uint64_t)f);
+			x[1] = type_id(m, m->ftidx[f]);
+			x[2] = addr(ctx);
+		}
 		if (!x[1]) return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
 	for (i = 0; i < m->nsigs; i++)
@@ -926,7 +1019,7 @@ static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in
 	if (m->start != 0xFFFFFFFFu) {
 		uint64_t none[1];
 		Fn o = origin(in, m->start);
-		return call_func(s, o.in, o.f, none, 0, e);
+		return o.in ? call_func(s, o.in, o.f, none, 0, e) : call_host(s, o.f, none, 0, e);
 	}
 	return WABOROS_OK;
 }
@@ -1039,5 +1132,115 @@ int waboros_global_get(waboros_store *s, const waboros_extern *x, uint64_t *v) {
 	if (x->kind != WABOROS_EXTERN_GLOBAL || !in || in->store != s || x->index >= in->mod->nglobals) return WABOROS_E_ARG;
 	v[0] = in->gaddr[x->index][0];
 	if (in->mod->gtype[x->index].k == V128) v[1] = in->gaddr[x->index][1];
+	return WABOROS_OK;
+}
+
+/* ---------------------------------------------------------------- host functions and host-side operations */
+static int host_vt(uint8_t b, VT *v) {
+	memset(v, 0, sizeof *v);
+	if (b == 0x7F || b == 0x7E || b == 0x7D || b == 0x7C || b == V128) {
+		v->k = b;
+		return 1;
+	}
+	v->nullable = 1;
+	v->heap = b == 0x70 ? H_FUNC : H_EXTERN;
+	return b == 0x70 || b == 0x6F;
+}
+
+int waboros_host_func(waboros_store *s, waboros_host_fn fn, void *env, const waboros_functype *ft, waboros_extern *x,
+                      waboros_error *e) {
+	uint32_t i, n;
+	VT *v;
+	int took;
+	memset(e, 0, sizeof *e);
+	if (!fn || !ft || !x || (ft->nparams + (uint64_t)ft->nresults && !ft->types) || ft->nparams > 1000000 || ft->nresults > 1000000)
+		return fail(e, WABOROS_E_ARG, "no function or a bad type");
+	n = ft->nparams + ft->nresults;
+	if (!(v = (VT *)calloc(n + 1, sizeof *v))) return fail(e, WABOROS_E_RESOURCE, "out of memory");
+	for (i = 0; i < n; i++)
+		if (!host_vt(ft->types[i], &v[i])) {
+			free(v);
+			return fail(e, WABOROS_E_ARG, "a type byte that is no number type, funcref or externref");
+		}
+	if (!claim(s, &took)) {
+		free(v);
+		return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
+	}
+	if (s->nhfn == s->caphfn) {
+		size_t cap = s->caphfn ? 2 * s->caphfn : 8;
+		Host *q = (Host *)realloc(s->hfn, cap * sizeof *q);
+		if (q) {
+			s->hfn = q;
+			s->caphfn = cap;
+		}
+	}
+	if (s->nhfn == s->caphfn) {
+		release(s, took);
+		free(v);
+		return fail(e, WABOROS_E_RESOURCE, "out of memory");
+	}
+	s->hfn[s->nhfn].fn = fn;
+	s->hfn[s->nhfn].env = env;
+	s->hfn[s->nhfn].np = ft->nparams;
+	s->hfn[s->nhfn].nr = ft->nresults;
+	s->hfn[s->nhfn].v = v;
+	x->kind = WABOROS_EXTERN_FUNC;
+	x->index = (uint32_t)s->nhfn++;
+	x->inst = NULL;
+	release(s, took);
+	return WABOROS_OK;
+}
+
+/* only the store's owner thread (a host function runs there); another thread's call is ignored */
+void waboros_host_message(waboros_store *s, const char *msg) {
+	int mine;
+	os_lock(s->eng->lock);
+	mine = s->has_owner && s->owner == os_thread_id();
+	os_unlock(s->eng->lock);
+	if (mine) waboros_cpy(s->msg, sizeof s->msg, msg);
+}
+
+static int host_op(waboros_store *s, const waboros_extern *x, uint32_t kind, int *took, waboros_error *e) {
+	uint32_t n;
+	memset(e, 0, sizeof *e);
+	if (!x || x->kind != kind || !x->inst || x->inst->store != s) return fail(e, WABOROS_E_ARG, "not an extern of this store");
+	n = kind == WABOROS_EXTERN_MEMORY ? x->inst->mod->nmems : x->inst->mod->ntables;
+	if (x->index >= n) return fail(e, WABOROS_E_ARG, "not an extern of this store");
+	if (!claim(s, took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
+	return WABOROS_OK;
+}
+
+int waboros_memory_grow(waboros_store *s, const waboros_extern *x, uint64_t delta, uint64_t *old, waboros_error *e) {
+	int took, code = host_op(s, x, WABOROS_EXTERN_MEMORY, &took, e);
+	Mem *me;
+	uint64_t r;
+	if (code) return code;
+	me = x->inst->mems[x->index];
+	r = mem_grow(me, delta);
+	*old = me->a64 ? r : r & M32;
+	release(s, took);
+	return WABOROS_OK;
+}
+
+int waboros_table_grow(waboros_store *s, const waboros_extern *x, uint64_t delta, uint64_t init, uint64_t *old,
+                       waboros_error *e) {
+	int took, oom = 0, code = host_op(s, x, WABOROS_EXTERN_TABLE, &took, e);
+	if (code) return code;
+	if (!ref_ok(s, x->inst->mod, x->inst->mod->ttype[x->index], init))
+		code = fail(e, WABOROS_E_TYPE, "the initial value does not match the table's type");
+	else
+		*old = tab_grow(x->inst->tabs[x->index], delta, init, &oom);
+	if (oom) code = fail(e, WABOROS_E_RESOURCE, "out of memory (table.grow)");
+	release(s, took);
+	return code;
+}
+
+int waboros_memory_data(waboros_store *s, const waboros_extern *x, uint8_t **base, uint64_t *size) {
+	waboros_error e;
+	int took, code = host_op(s, x, WABOROS_EXTERN_MEMORY, &took, &e);
+	if (code) return code;
+	*base = x->inst->mems[x->index]->base;
+	*size = x->inst->mems[x->index]->pages << 16;
+	release(s, took);
 	return WABOROS_OK;
 }

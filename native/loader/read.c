@@ -90,7 +90,7 @@ typedef struct Ld {
 	int cur_ok;
 	/* kept for instantiation (internal.h, waboros_module): file offsets and counts */
 	Lim *tlim, *mlim;
-	uint64_t *tinit_at, *ginit_at, funcs_at, exports_at, sigs_at, code_n;
+	uint64_t *tinit_at, *ginit_at, funcs_at, exports_at, sigs_at, thunks_at, code_n;
 	uint32_t ntimp, nmimp, nimports, nexports, nsigs, nelems, ndatas, start, data_start;
 	Elem *elems;
 	Data *datas;
@@ -1103,6 +1103,7 @@ static void payloads(Ld *L) {
 		for (i = 0; i < nthunk; i++)
 			if (ld32(r.b + at + 4 * (uint64_t)i) >= data_start) rfail(&r, "the thunks are not one per function import below data_start");
 		sb_list(L, D_CONTEXT, r.b + at, nthunk, "thunks");
+		L->thunks_at = L->off[S_CONTEXT] + at;
 		nrtt = ids(&r, nt, "rtts", 6, &at);
 		nthrown = ids(&r, L->ntags, "thrown", 0, &at2);
 		rd_done(&r);
@@ -1443,6 +1444,7 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	m->exports_at = L->exports_at;
 	m->recs_at = L->off[S_CONTEXT] + L->recs_off;
 	m->sigs_at = L->sigs_at;
+	m->thunks_at = L->thunks_at;
 	m->keys_at = L->off[S_TYPES] + L->keys_off;
 	m->ty = L->ty;
 	m->nty = L->nty;

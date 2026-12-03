@@ -72,6 +72,18 @@ class Extern(ctypes.Structure):  # waboros_extern
     _fields_ = [("kind", ctypes.c_uint32), ("index", ctypes.c_uint32), ("inst", ctypes.c_void_p)]
 
 
+class _FuncType(ctypes.Structure):  # waboros_functype
+    _fields_ = [
+        ("nparams", ctypes.c_uint32),
+        ("nresults", ctypes.c_uint32),
+        ("types", ctypes.c_char_p),
+    ]
+
+
+HOST_FN = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64))
+TRAP_STATUSES = frozenset(range(1, 11)) | {12, 16, 17, 18}  # a host's Trap passes as its status
+
+
 class _Compiler(ctypes.Structure):  # waboros_compiler
     _fields_ = [
         ("e_machine", ctypes.c_uint16),
@@ -104,6 +116,11 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_extern_word.restype = ctypes.c_uint64
     lib.waboros_extern_host.argtypes = [vp, ctypes.c_uint64]
     lib.waboros_extern_host.restype = vp
+    lib.waboros_host_func.argtypes = [vp, HOST_FN, vp, ctypes.POINTER(_FuncType), xp, ep]
+    lib.waboros_host_message.argtypes = [vp, ctypes.c_char_p]
+    lib.waboros_memory_grow.argtypes = [vp, xp, ctypes.c_uint64, u64p, ep]
+    lib.waboros_table_grow.argtypes = [vp, xp, ctypes.c_uint64, ctypes.c_uint64, u64p, ep]
+    lib.waboros_memory_data.argtypes = [vp, xp, ctypes.POINTER(ctypes.c_void_p), u64p]
     return lib
 
 
@@ -217,6 +234,8 @@ class Store:
     def __init__(self, engine: Engine) -> None:
         self.engine, self.lib = engine, engine.lib
         self.st, err = ctypes.c_void_p(), _Error()
+        self.pending: BaseException | None = None  # a host function's exception, raised by `call`
+        self.callbacks: list[Any] = []  # kept alive with the store
         if self.lib.waboros_store_new(engine.eng, None, ctypes.byref(self.st), ctypes.byref(err)):
             raise CError(err)
 
@@ -227,6 +246,9 @@ class Store:
         if self.lib.waboros_instantiate(
             self.st, module, arr, len(ims), ctypes.byref(inst), ctypes.byref(err)
         ):
+            pending, self.pending = self.pending, None  # a host start function's exception
+            if err.code == E_HOST and pending is not None:
+                raise pending
             raise CError(err)
         return cast_int(inst.value)
 
@@ -238,8 +260,76 @@ class Store:
         """`nslots` >= max(arguments, results); the slots after the call (results first)."""
         slots, err = (ctypes.c_uint64 * max(nslots, 1))(*args), _Error()
         if self.lib.waboros_call(self.st, ctypes.byref(func), slots, nslots, ctypes.byref(err)):
+            pending, self.pending = self.pending, None
+            if err.code == E_HOST and pending is not None:
+                raise pending  # the host's own exception, nested or not (as Instance._error)
             raise CError(err)
         return list(slots)
+
+    def host_func(self, fn: Any, params: bytes, results: bytes) -> Extern:
+        """A host function of the store (`waboros_host_func`): `fn(args) -> results`, raw slots (a
+        v128 takes two). The callback never lets an exception out (S0017 A13: ctypes would return
+        0, a success): a `Trap` with a public code returns that status, anything else is kept as
+        `pending`, its text given with `waboros_host_message`, and returns 13."""
+        from waboros.targets.base import Trap
+
+        np_ = sum(2 if b == 0x7B else 1 for b in params)
+        nr_ = sum(2 if b == 0x7B else 1 for b in results)
+
+        def cb(_env: Any, slots: Any) -> int:
+            try:
+                try:
+                    res = list(fn(slots[:np_]))
+                    if len(res) != nr_:  # as zip(strict=True) in Python's `_host`
+                        raise ValueError(f"host function returned {len(res)} slots, not {nr_}")
+                    for i, r in enumerate(res):
+                        slots[i] = r & ((1 << 64) - 1)
+                    return 0
+                except Trap as e:
+                    if int(e.code) in TRAP_STATUSES:
+                        return int(e.code)
+                    self.pending = e
+                except BaseException as e:  # noqa: BLE001 - kept for the entry, as Python's `_host`
+                    self.pending = e
+                self.lib.waboros_host_message(self.st, repr(self.pending).encode()[:199])
+            except BaseException:  # noqa: BLE001, S110 - nothing leaves a callback (A13)
+                pass
+            return E_HOST
+
+        c = HOST_FN(cb)
+        self.callbacks.append(c)
+        ft = _FuncType(len(params), len(results), params + results)
+        x, err = Extern(), _Error()
+        if self.lib.waboros_host_func(
+            self.st, c, None, ctypes.byref(ft), ctypes.byref(x), ctypes.byref(err)
+        ):
+            raise CError(err)
+        return x
+
+    def memory_grow(self, mem: Extern, delta: int) -> int:
+        old, err = ctypes.c_uint64(), _Error()
+        if self.lib.waboros_memory_grow(
+            self.st, ctypes.byref(mem), delta, ctypes.byref(old), ctypes.byref(err)
+        ):
+            raise CError(err)
+        return old.value
+
+    def table_grow(self, tab: Extern, delta: int, init: int = 0) -> int:
+        old, err = ctypes.c_uint64(), _Error()
+        if self.lib.waboros_table_grow(
+            self.st, ctypes.byref(tab), delta, init, ctypes.byref(old), ctypes.byref(err)
+        ):
+            raise CError(err)
+        return old.value
+
+    def memory_data(self, mem: Extern) -> tuple[int, int]:
+        """(base address, size in bytes); RuntimeError when refused (another thread)."""
+        base, size = ctypes.c_void_p(), ctypes.c_uint64()
+        if self.lib.waboros_memory_data(
+            self.st, ctypes.byref(mem), ctypes.byref(base), ctypes.byref(size)
+        ):
+            raise RuntimeError("waboros_memory_data refused")
+        return base.value or 0, size.value
 
     def global_get(self, g: Extern) -> tuple[int, int]:
         v = (ctypes.c_uint64 * 2)()

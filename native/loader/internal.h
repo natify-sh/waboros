@@ -86,7 +86,7 @@ struct waboros_module {
 	uint8_t *b;
 	Blk *pool; /* the reader's arrays */
 	Copy *copy;
-	uint64_t text_at, code_n, funcs_at, exports_at, recs_at, sigs_at, keys_at;
+	uint64_t text_at, code_n, funcs_at, exports_at, recs_at, sigs_at, keys_at, thunks_at;
 	Ty *ty;
 	uint32_t nty, nfuncs, nfimp, ntables, ntimp, nmems, nmimp, nglobals, ngimp, ntags;
 	uint32_t *ftidx, *tagty; /* imports first */

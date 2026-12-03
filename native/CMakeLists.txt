@@ -121,6 +121,15 @@ if(WABOROS_BUILD_TESTS)
       waboros_c99(waboros_test_entry)
       target_compile_options(waboros_test_entry PRIVATE ${_warn})
       add_test(NAME loader_entry COMMAND waboros_test_entry)
+      # S0017 step 3b: C host functions through dispatch on the committed host-import file
+      set(_hostfile "${CMAKE_CURRENT_SOURCE_DIR}/../tests/artifact/data/v1-d75-host-x86_64-explicit-thin.wbo")
+      if(EXISTS "${_hostfile}")
+        add_executable(waboros_test_link tests/loader/test_link.c)
+        target_link_libraries(waboros_test_link PRIVATE waboros::loader)
+        waboros_c99(waboros_test_link)
+        target_compile_options(waboros_test_link PRIVATE ${_warn})
+        add_test(NAME loader_link COMMAND waboros_test_link "${_hostfile}")
+      endif()
     endif()
     # S0017 step 1: the reader on the committed files (tests/artifact/data, absent from a copy of native/ alone).
     # The host's explicit files are accepted; the other architecture's are refused at step 5 (thin) or need a
