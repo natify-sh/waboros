@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D10, D23, D25, D29, D31, D33, D35, D36, D37, D39, D42, R2, R3, R6, S0003, S0004, S0005]
 owner: maintainer
-updated: 2026-11-24
+updated: 2026-12-05
 ---
 
 # S0006 Guard pages instead of explicit bounds checks on jit-x86_64 and jit-aarch64
@@ -252,15 +252,26 @@ trap).
   mode. Until a row is verified, `auto` there means `explicit`, and `explicit` is the only mode of a
   new architecture (D29). The table (each step flips its rows):
 
-| OS / libc | x86-64 | aarch64 | CI |
-|---|---|---|---|
-| Linux glibc | **verified** (D44) | **verified** (step 2; the native runner confirms) | `jit` (aarch64 under QEMU), `arm64` native runner |
-| Linux musl | **verified** (musl step) | explicit, no handler (S0017 Decision 10); the JIT runs with our own I-cache flush where libgcc is absent (S0004, 2026-11-25) | `jit` (`python:3.13-alpine` container) |
-| macOS | **verified** (step 3; CI run 41610392553) | **verified** (step 3; CI run 41610392553) | `platforms.yml` (`macOS x86_64`, `macOS arm64`) |
-| Windows | **verified** (step 4; CI run 41640149866) | **verified** (step 4; CI run 41633456821) | `platforms.yml` (`Windows x64`, `Windows ARM64`) |
-| Android (bionic, libsigchain) | **verified** (step 5; CI run 41708608127, `tests/jit/test_android.py` in the Android cell; CPython 3.13+ only, older Pythons on Android are not a target) | explicit under `auto`; `guard` opt-in, unverified (no device or arm64 emulator; Changes 2026-11-25) | `platforms.yml` (`Android`, x86_64 emulator; arm64 built only) |
+| OS / libc | x86-64 | aarch64 | CI | C loader's handler (S0017) |
+|---|---|---|---|---|
+| Linux glibc | **verified** (D44) | **verified** (step 2; the native runner confirms) | `jit` (aarch64 under QEMU), `arm64` native runner | x86-64 from S0017 step 4; aarch64 from step 6 |
+| Linux musl | **verified** (musl step) | explicit, no handler (S0017 Decision 10); the JIT runs with our own I-cache flush where libgcc is absent (S0004, 2026-11-25) | `jit` (`python:3.13-alpine` container) | x86-64 from S0017 step 9; aarch64 none, guard files refused (S0017 Decision 10) |
+| macOS | **verified** (step 3; CI run 41610392553) | **verified** (step 3; CI run 41610392553) | `platforms.yml` (`macOS x86_64`, `macOS arm64`) | from S0017 step 7 |
+| Windows | **verified** (step 4; CI run 41640149866) | **verified** (step 4; CI run 41633456821) | `platforms.yml` (`Windows x64`, `Windows ARM64`) | from S0017 step 8 |
+| Android (bionic, libsigchain) | **verified** (step 5; CI run 41708608127, `tests/jit/test_android.py` in the Android cell; CPython 3.13+ only, older Pythons on Android are not a target) | explicit under `auto`; `guard` opt-in, unverified (no device or arm64 emulator; Changes 2026-11-25) | `platforms.yml` (`Android`, x86_64 emulator; arm64 built only) | from S0017 step 9; arm64 with `WABOROS_GUARD` OFF by default (Decision 10) |
 
 The BSDs are not a target (TARGETS.md), so they have no row.
+
+* **The C loader's handler** (S0017, "The guard handler") is a C function per row with this
+  contract and the same registry. Until a row's step has run item 3 in guard mode in CI, the C
+  loader refuses guard files there at step 5 and runs explicit files. Its `broken` rule: our
+  handler the current action is intact; `SIG_DFL` or `SIG_IGN` is broken; a handler inside an
+  image the host declared non-chaining (`waboros_guard_nonchaining`, by `dladdr`; the Python shim
+  declares the interpreter's image, so faulthandler and the `signal` module's handler count) is
+  broken; any other handler is assumed to chain; Windows is never broken. It cannot see
+  faulthandler's state, so faulthandler enabled after the C handler below a foreign handler is
+  not detected (RISKS R6). A broken chain refuses a guard file at step 5, fails a call with
+  `WABOROS_E_GUARD`, and fails a host call's return with status 13.
 
 * **Artifacts**: a host that cannot run guard code refuses a `BOUNDS_GUARD` artifact as it refuses
   an ISA level (D33, D42): a thin file is refused naming the reason; the cache and fat files are
@@ -906,3 +917,6 @@ reservation is a crash, not a trap: the explicit-mode tests and differential run
   PAC/BTI/MTE in an app process. The JIT itself needed our own I-cache flush there: bionic exports
   no `__clear_cache` (`libc.map.txt` has only arm's `cacheflush`), and none of the python.org
   3.14.0 Android aarch64 libraries has it (S0004, 2026-11-25).
+* 2026-12-05: the row table gains the C loader's handler per row (S0017 steps 4, 6-9; none on Linux musl
+  aarch64, opt-in on Android arm64), and "Selection and fallback" states its `broken` rule and the residual it
+  cannot see (S0017 B5).

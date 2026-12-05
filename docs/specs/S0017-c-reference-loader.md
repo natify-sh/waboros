@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-03
+updated: 2026-12-05
 ---
 
 # S0017 The C reference loader
@@ -139,6 +139,11 @@ and the fault handler. The first row is Linux glibc x86-64.
   refuses guard files at step 5.
   On a listed row the handler is ON only once item 3 in guard mode has passed in CI on that row
   (D47 rule 3); until then `WABOROS_GUARD` defaults to OFF there.
+* **Where the handler code exists** (B8): in step 4 only under `__linux__ && __x86_64__ &&
+  __GLIBC__`; aarch64 joins in step 6, macOS in step 7, Windows in step 8, Linux musl and Android
+  in step 9, each when item 3 in guard mode passes in CI on that row. `WABOROS_GUARD` defaults to
+  ON on Linux x86-64. Elsewhere it has no effect yet, and guard files are refused at step 5
+  while explicit files run.
 * The DECISIONS.md record that D47 (d) asks for ("the decision record says so") is D76, written at
   approval.
 * **Linux musl** comes under **exception (c)**: it reuses `os_posix.c` with no line of its own
@@ -280,7 +285,8 @@ enum waboros_code {        /* never a trap number: the trap is in `trap` */
   WABOROS_OK, WABOROS_E_NOT_OURS, WABOROS_E_REFUSED, WABOROS_E_NEEDS_COMPILER,
   WABOROS_E_NO_GC_BUILD, WABOROS_E_NO_COLLECTOR, WABOROS_E_LINK, WABOROS_E_TYPE,
   WABOROS_E_ARG, WABOROS_E_THREAD, WABOROS_E_TRAP, WABOROS_E_INTERRUPT, WABOROS_E_EXCEPTION,
-  WABOROS_E_HOST, WABOROS_E_LOST, WABOROS_E_RESOURCE, WABOROS_E_INTERNAL };
+  WABOROS_E_HOST, WABOROS_E_LOST, WABOROS_E_RESOURCE, WABOROS_E_INTERNAL,
+  WABOROS_E_GUARD };       /* 17, last: no number moves (B1) */
 typedef struct {
   int32_t code;            /* enum waboros_code */
   char check[4];           /* E_NOT_OURS, E_REFUSED, E_NEEDS_COMPILER: the S0014 step as
@@ -329,6 +335,13 @@ int waboros_table_set(waboros_store *, const waboros_extern *, uint64_t i, uint6
 void waboros_host_message(waboros_store *, const char *msg); /* in a host function: its status 13's text */
 int  waboros_guard_nonchaining(const void *addr);   /* process-wide: the image holding addr never chains */
 ```
+* **`WABOROS_E_GUARD`** (B1): a call into a store with guard code while the handler chain is
+  broken ("Calls, traps, exceptions"). The message is Python's `guard.LOST` text with the reason
+  of `broken` in parentheses, as `guard.check()`.
+* **`waboros_guard_nonchaining`** (B1): `dladdr(addr)`'s `dli_fbase` joins a small fixed set of
+  images under the process lock. It returns `WABOROS_E_ARG` when `dladdr` finds no image and
+  `WABOROS_E_RESOURCE` when the set is full; on a row without a handler it records nothing and
+  returns `WABOROS_OK`.
 * **Values** are part-3 slots: an i32 is zero-extended, a v128 takes two slots.
 * **References at the API** (arguments, results, globals, tables, a host function's slots), as
   `_StoreStacks.from_raw`/`to_raw`:
@@ -421,6 +434,8 @@ what `Instance._host` and its callback do (`instance.py`, `_host`):
      private status leaves a bridge).
 6. When the status is 0 and the store runs guard code: check that the handler chain is still
    intact ("The guard handler", rule `broken`). A broken chain gives 13 and the S0006 message.
+   This holds for every call through `dispatch`, host imports and libcalls alike, as every
+   callback of the oracle goes through `_host` (B4).
 7. When the status is still 0 and the store is lost (a nested call's collection failed and the
    host went on, D61): 13 with the lost message, so wasm never resumes on a half-moved heap
    (`callback`, instance.py). There is no check before the call, as in Python: a store becomes
@@ -725,7 +740,9 @@ instance's roots registered (B6).
 * `waboros_call` follows `Instance.call`:
   * claim the store (one thread);
   * refuse a lost store;
-  * check the guard chain when the store has guard code;
+  * check the guard chain when the store has guard code, at every entry, nested ones and a
+    start function included: broken gives `WABOROS_E_GUARD` with S0006's message and its reason
+    (B1);
   * at the outermost entry, reset the value stack and compute `NSTACK_LIMIT` from `sp_stub` and
     the budget, into every context of the store and the collector's;
   * check the value stack, write the arguments, call `entry(ctx, frame, c_entry)`.
@@ -812,6 +829,21 @@ instance's roots registered (B6).
 * Reservations are `PROT_NONE` / `MEM_RESERVE`, committed by `mprotect` / `MEM_COMMIT`.
 
 ### The guard handler (`os_*.c`, S0006's contract)
+* **Installation** (B2): once per process, under the process lock, at step 5 of the first guard
+  file (as `_compatible`). The previous action is read first, then ours is set with
+  `SA_SIGINFO | SA_ONSTACK` (no `SA_NODEFER`); it is never uninstalled. There is no alternate
+  stack: our faults happen inside the native budget (S0006). Linux takes `SIGSEGV` only.
+* **Registry** (B3), as S0006 "Registry": a code table `{lo, hi, map, count}` and a reservation
+  table `{lo, hi}`, each published through one pointer word; a full table is replaced by a larger
+  copy and the old one is kept. Writers hold the process lock; an entry is written with `hi` last
+  and removed with `hi` zeroed first, in every copy, before its area is unmapped. The handler takes
+  no lock and allocates nothing. Registered:
+  * a guard module's code area, from its mapping until before it is unmapped, with its
+    `.waboros.traps` read in place (the file's bytes outlive the mapping);
+  * each i32 memory a guard instance uses, imported or defined, once, until before its
+    reservation is unmapped;
+  * never an i64 memory: it has no fault point and may move (S0009);
+  * the GC heap's reservation, from step 5, as `instance.py` registers it.
 * **Ours** if and only if all three hold:
   * a hardware fault: Linux `SIGSEGV` with `si_code > 0`; macOS `SIGSEGV` or `SIGBUS`, where
     `si_code` does not tell; Windows `EXCEPTION_ACCESS_VIOLATION`;
@@ -823,7 +855,8 @@ instance's roots registered (B6).
   confirmed in step 7).
 * **Otherwise**, chain exactly as S0006 says:
   * a previous `SA_SIGINFO` handler is called with the same three arguments, a plain one with the
-    signal number;
+    signal number. The call is marked `no_sanitize("function")` (Clang): the previous handler may
+    be machine code with no type signature (the Python runtime's);
   * a previous `SIG_DFL` or `SIG_IGN` is put back with `sigaction` and the handler returns. Only
     in this case is the signal sent again with `raise`: on Linux when `si_code <= 0`, on macOS
     always;
@@ -837,9 +870,16 @@ instance's roots registered (B6).
   * any other handler (another library, another JIT's anonymous code, the Python runtime's own
     emitted handler) is assumed to chain;
   * Windows: a vectored handler cannot be removed, so never broken.
+  * **Not detected** (B5; wider than Python's residual, which records faulthandler's state at its
+    install): faulthandler enabled after ours below a foreign handler. A guard fault then reaches
+    faulthandler through that handler and ends the process (RISKS R6).
 * In the shim process both copies are installed: the Python runtime's (when a test instantiates
   there) and the C loader's. Each chains to the other (S0006, "Chain and claim"), and ctest
-  checks both install orders with a second copy of the C handler.
+  checks both install orders with a second copy of the C handler (B7): the static
+  `waboros_loader` linked into the test and `waboros_loader_shared` opened with
+  `dlopen(RTLD_LOCAL)`, each with its own registry and handler. The chaining ctest runs
+  hand-assembled guard code through the internal registry functions: no committed file has a
+  fault point outside a module that needs the heap (Q2).
 * Windows risk: faulthandler is a vectored handler that `enable()` puts in front of ours, where
   it reports guard faults (LESSONS 59). The Python runtime moves its own handler back to the
   front (`_to_front`); the C loader has no view of faulthandler. The shim's Windows runs disable
@@ -852,7 +892,10 @@ instance's roots registered (B6).
   engines `cloader-<target>` for each JIT target of the host (the sljit ones where `build/native`
   has them), as `tests/sljit` does (S0016). An engine:
   * `load` compiles the module with `<target>`, writes a fat file, and calls
-    `waboros_module_load`. The engine has the test compiler;
+    `waboros_module_load`. The engine has the test compiler. The compile follows
+    `WABOROS_JIT_BOUNDS`, as the oracle's (B9): the default `auto` gives guard code on Linux glibc
+    x86-64 and installs the Python runtime's handler too, so the default run has two handlers in
+    the process;
   * `instantiate`, `invoke` and `get` call the C API;
   * `spectest` is the runner's `spectest.wasm`, instantiated through the C loader as by every
     engine (the oracle does the same; it has no imports). Import names are resolved by the shim
@@ -883,7 +926,15 @@ instance's roots registered (B6).
     `compiler_string`, guard mode); each case records its source file (for E2);
   * in step 1 it runs on explicit files only: a guard file's step 5 needs the handler (step 4),
     and step 1's engine keeps each compiler string's copy as bytes for the compare and maps
-    nothing (executable memory is step 2). Item 4 in full is step 4's acceptance.
+    nothing (executable memory is step 2). Item 4 in full is step 4's acceptance (B6, step 4b):
+    guard files are included on the rows where the C loader has a handler (Linux x86-64 now,
+    aarch64 from step 6) and skipped elsewhere; the truncations cover the four small files of the
+    host (guard and explicit, thin and fat); the spec modules and CoreMark's flips run in both
+    modes; and a refusal at step 5 is compared by its field too, not by the step alone (Q4).
+    The field is the text between `.waboros.header: ` and ` is ` in Python's `_no` message
+    (`e_machine`, `ctx_abi_version`, `compiler`, `isa_level`, `isa_features`, `flags`,
+    `GUARD_LOG2`, `flags BOUNDS_GUARD`, `features_required`); C's step-5 messages begin with
+    the same field name, in the same form.
 * **`waboros_run`** (C, no Python in the process): `waboros_run FILE.wbo EXPORT [ARGS…]
   [--wiring] [--collector F.wbo] [--expect-trap N] [--guard]`, and `--dump` / `--check FILE…`.
   `--wiring` supplies CoreMark's imports, as `tools/run_coremark_jit.py` does: `wiring.millis` (a
@@ -916,7 +967,9 @@ imports (step 3's Python budget); the others already use WAT.
    ctest covers:
    * the reader on the committed files;
    * `entry` and `sp_stub`, an add and a trap;
-   * the handler's chaining (a foreign fault, a sent signal, both install orders);
+   * the handler's chaining (a foreign fault, a sent signal, both install orders): `loader_guard`
+     (Linux x86-64, step 4a), with `loader_link_guard`, `loader_link` on the committed guard
+     host file;
    * the consumer check with `waboros::loader`.
 2. `-DWABOROS_SLJIT=OFF` with no submodule checked out builds the loader.
 3. The spec suite at parity, with `WABOROS_JIT_WALK_CHECK=1`:
@@ -938,8 +991,23 @@ imports (step 3's Python budget); the others already use WAT.
      in `tests/cloader/step3-xfail.txt`, each naming "S0017 step 5". These are temporary C-loader
      entries (the Python oracle has none on these files), and step 5 removes them. `spec_diff` must
      be empty on the 235 files that have no xfail entry.
+   * **Step 4's part** (B9, step 4b): the same list in each bounds mode, the default `auto`
+     included (two handlers in the process), in CI (job `sljit`) as on this machine:
+     ```
+     for b in guard explicit auto; do for e in cloader-jit-x86_64 cloader-jit-sljit-x86_64; do
+       WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e \
+         --xfail tests/cloader/step3-xfail.txt --json $e-$b.json $(cat tests/cloader/step3.txt); done; done
+     ```
+     fail 0 and xpass 0 in each mode. The oracle through files, in guard mode:
+     `WABOROS_JIT_ARTIFACT=1 WABOROS_JIT_BOUNDS=guard uv run python -m tests.spec.run --engine
+     jit-x86_64 --json py-guard.json $(cat tests/cloader/step3.txt)` (and `jit-sljit-x86_64`);
+     `tools/spec_diff.py` on the two reports, both ways, is empty on the 235 files. The guard
+     run also passes with the GCC `address,undefined` library in the shim (LESSONS 171), with
+     `ASAN_OPTIONS=handle_segv=0:detect_leaks=0`.
 4. `uv run pytest tests/cloader/test_corpus.py`: 0 files outside their class, on Linux x86-64
-   and aarch64 (the reader is OS-independent). Explicit files from step 1, all files from step 4.
+   and aarch64 (the reader is OS-independent). Explicit files from step 1, all files from step 4
+   (B6: guard files where the C loader has a handler, the guard truncations, the spec modules and
+   CoreMark's flips in both modes, the step-5 field compared; "The harness").
 5. **The committed files** (P1's regenerated set, Decision 7), through the shim and `waboros_run`,
    on every row:
    * every file of the set (x86-64 and aarch64 for the host, guard and explicit, thin and fat) is
@@ -996,8 +1064,9 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 | 2 | Linux: executable memory, `entry`/`sp_stub` bytes tied to `entry.py`, trampoline copies, locks and the store claim, calls without imports; the engines | jit-engineer, then reviewer | `uv run python -m tests.spec.run --engine cloader-jit-x86_64 --xfail tests/cloader/step2-xfail.txt $(cat tests/cloader/step2.txt)` (the `.wast` files whose modules import nothing, listed by the step from the converted JSON) passes, and the same for `cloader-jit-sljit-x86_64`, explicit | C ~900, Python ~300 |
 | 3a | Linking, libcalls and references at the API: the import match (as `link.py`; A5), shared memories and tables with their users, globals, tags and function records of imports, exported imports, the six libcalls behind `dispatch` (memory.grow with the i64 move, table.grow, table.init, elem.drop, memory.init, data.drop), every element segment's items at instantiation, host words (`waboros_extern_word`/`_host`) and the reference checks of `waboros_call`, exceptions without the heap; the shim resolves import names (`spectest` as a module, A1); `step3.py`, `step3.txt`, `step3-xfail.txt` and `test_step3_files.py` replace step 2's | jit-engineer, then reviewer | `uv run python -m tests.spec.run --engine cloader-jit-x86_64 --xfail tests/cloader/step3-xfail.txt $(cat tests/cloader/step3.txt)` and the same with `--engine cloader-jit-sljit-x86_64`: fail 0, xpass 0, every xfail entry naming "S0017 step 5" or following one (`test_step3_files.py`; item 3, A6); `WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_ARTIFACT=1 uv run python tools/spec_diff.py jit-x86_64 cloader-jit-x86_64 $(grep -vxFf <(sed 's/\.wast:.*//' tests/cloader/step3-xfail.txt) tests/cloader/step3.txt)` and the same with the two engines swapped: 0 commands, and likewise `jit-sljit-x86_64` against `cloader-jit-sljit-x86_64`; `uv run pytest -q tests/cloader`; `python3 tools/check_docs.py` | C ~750, Python ~180 |
 | 3b | Host functions (D75): `waboros_functype` checked exactly (A3), `waboros_host_func`, `dispatch` for host imports ("Host calls" steps 1-5 and 8; A8, A11), the direct call of an exported host import, `waboros_host_message`, `waboros_memory_grow`, `waboros_table_grow`, `waboros_memory_data`; the shim's host callbacks (A13); `tests/cloader/test_runtime.py` with the non-GC rows of "Runtime tests" (the `test_abi.py` ones rewritten as WAT; A9 moves two); ctest `loader_link` (`native/tests/loader/test_link.c`: the committed `v1-d75-host-x86_64-explicit-thin.wbo` with C host functions: the word and `env`, results masked, the record, thunk, `return_call` and libcall paths, host statuses 3, 11, 14 and a private one, a nested call, an interrupt) | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures; `cmake -S native -B build/asan -DCMAKE_C_COMPILER=gcc -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" && cmake --build build/asan && ctest --test-dir build/asan -R loader_`: 0 failures, and the step-3 list through that library (LESSONS 171); a CI step (Linux x86-64) builds with Clang `-fsanitize=address,undefined,function` and runs `ctest -R loader_` (item 8); `uv run pytest -q tests/cloader` (with `test_runtime.py`); 3a's spec runs still pass; `python3 tools/check_docs.py` | C ~300 (with the ctest), Python ~370 |
-| 4 | The guard handler on Linux, `broken`, both install orders | jit-engineer, then reviewer | item 3 in guard mode; the chaining ctests; item 4 in full | C ~300 |
-| 5 | GC: heap, records, services, walk, roots, collector driver, `collector_wasm.c`, the switches; the three GC builds | jit-engineer, then reviewer | items 3 (`gc/`, `exceptions/`, switches, walk check) and 6; the GC runtime tests | C ~1 200 |
+| 4a | **The handler in C** (Linux glibc x86-64): the registry, installation, the handler and its chain, `broken`, `waboros_guard_nonchaining`, `WABOROS_E_GUARD`; the loader's hooks (step 5 installs and checks, the code area at its mapping, the i32 memories of a guard instance, the check at every entry and after every `dispatch` call); ctest `loader_guard` (`native/tests/loader/test_guard.c`: hand-assembled guard code, each case in a forked child: a trap; foreign faults, sent signals after `SIG_DFL` and `SIG_IGN`; foreign handlers before and after ours; `broken` for `SIG_DFL`, `SIG_IGN` and a declared image; the second copy in both install orders; a fault on another thread; removed entries) and `loader_link_guard` | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures; `cmake -S native -B build/asan-gcc -DCMAKE_C_COMPILER=gcc -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" && cmake --build build/asan-gcc && ctest --test-dir build/asan-gcc -R loader_`: 0 failures (the guard tests set `ASAN_OPTIONS=handle_segv=0`); Clang with `function` in CI | C ~270, ctest ~230 |
+| 4b | **Guard mode end to end**: the engines follow `WABOROS_JIT_BOUNDS` (B9); the shim declares the interpreter's image non-chaining; the corpus in full (B6, Q4); `tests/cloader/test_guard.py` (the Python runtime and the C loader in one process in either install order with nested calls, faulthandler enabled after ours, a broken chain during a host call, a foreign fault as without us); CI job `sljit`: item 3's step-4 loops | implementer, then reviewer | item 3's step-4 part (three modes, both engines, `spec_diff` on the 235 files, the guard run under the GCC sanitizers); `uv run pytest tests/cloader`: 0 failures, item 4 in full; `python3 tools/check_docs.py` | Python ~250 |
+| 5 | GC: heap, records, services, walk, roots, collector driver, `collector_wasm.c`, the switches; the three GC builds; the heap's reservation registered for guard modules, as `instance.py` does | jit-engineer, then reviewer | items 3 (`gc/`, `exceptions/`, switches, walk check) and 6; the GC runtime tests | C ~1 200 |
 | 6 | Linux aarch64 (native, QEMU with BTI), mixed stores, `make_files.py`, the committed files, CoreMark (`run_coremark_jit.py` takes a `.wbo`), sanitizers, fuzz job; the `ms_abi` Win64 test | runner + jit-engineer, then reviewer | items 3, 5, 7, 8, 9 on Linux, both architectures | C ~200, Python ~150, CI ~120 |
 | 6.1 | Build sizes | runner | a BENCHMARKS.md section; Open question 1 answered from it | tools ~40 |
 | 7 | macOS x86-64 and arm64 (`os_posix.c`'s Apple parts) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both macOS runners | C ~300, CI ~30 |
@@ -1315,3 +1384,21 @@ When approved and implemented:
   types, f32 masking and a v128 host type, `waboros_table_grow`'s initial value, a host start function, the direct
   call's reference check. A5 and A12 record the direct call's checks and the generic A11 text, and "Host calls"
   says to set the text last.
+* 2026-12-05: step 4's plan approved by the maintainer, with amendments B1-B9 (docs only, before any code): B1
+  `WABOROS_E_GUARD` (17, appended) for a call into a guard store whose chain is broken, with Python's `LOST` text
+  and the reason ("C API", "Calls, traps, exceptions"), and `waboros_guard_nonchaining`'s results; B2 installation
+  once per process at the first guard file's step 5, the previous action read first, no alternate stack; B3 the
+  registry: a guard module's code area from its mapping, the i32 memories of a guard instance, never an i64 memory,
+  the GC heap's reservation from step 5 (a line in step 5's row); B4 the check after a host call covers every
+  `dispatch` call, libcalls included; B5 the residual C cannot see (faulthandler enabled after ours below a foreign
+  handler; RISKS R6); B6 item 4 in full defined ("The harness"); B7 the second C copy is the static library plus
+  the shared one opened with `RTLD_LOCAL`, and the chaining ctest runs hand-assembled guard code; B8 where the
+  handler code exists per step ("Rows"); B9 the engines follow `WABOROS_JIT_BOUNDS`. The answers: Q1 a new
+  `WABOROS_E_GUARD` = 17; Q2 hand-assembled guard code, no committed binary fixture; Q3 step 4 split into 4a (the
+  handler in C, the ctests) and 4b (guard mode end to end), each followed by an independent reviewer; Q4 the corpus
+  in full in guard mode, the spec modules and CoreMark's flips included, and a step-5 refusal compared by its field;
+  Q5 item 3's CI step also runs the default `auto`, with two handlers in the process. Base numbers before step 4
+  (2026-12-05): both engines with `WABOROS_JIT_BOUNDS=guard` on `step3.txt` pass 63 269, fail 0, xfail 66, skip
+  1 230, because the engine compiled explicit whatever the mode; the oracle through files in guard mode passes
+  63 335 on both compilers; the committed x86-64 guard files "agreed" only by the step (Python refuses them on
+  `compiler`, C on `BOUNDS_GUARD`), which Q4's field comparison closes.

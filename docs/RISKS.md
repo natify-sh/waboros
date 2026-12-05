@@ -2,7 +2,7 @@
 title: Risks and possible solutions
 kind: log
 status: current
-updated: 2026-11-25
+updated: 2026-12-05
 ---
 
 # Risks and possible solutions
@@ -237,6 +237,16 @@ machine code. Risks and possible answers:
   and reservations; several copies chain (S0006 Q8 as revised; tested with a renamed copy).
 * **CET / BTI**: the handler is entered indirectly by the kernel; with IBT enforced it needs `endbr64`
   (R2).
+* **The C loader's handler beside the Python runtime's** (S0017 "The guard handler"; step 4 on Linux glibc
+  x86-64, the other rows in steps 6-9). In the shim process, and in any process that embeds both, two handlers
+  share one chain, each with its own registry, and each claims only its own faults and passes the rest on, in
+  either install order (ctest `loader_guard` with two C copies; `tests/cloader/test_guard.py` with the Python
+  runtime and the C loader). The C `broken` rule has no view of faulthandler: the shim declares the interpreter's
+  image non-chaining (`waboros_guard_nonchaining`), so faulthandler or the `signal` module's handler on top is a
+  break, but **faulthandler enabled after the C handler, below a foreign handler, is not detected** (wider than
+  the Python runtime's residual, which records faulthandler's state at its install): a guard fault then reaches
+  faulthandler through the foreign handler and ends the process (139). On Windows the C loader cannot move its
+  vectored handler back in front of faulthandler (LESSONS 59); the shim's Windows runs disable faulthandler.
 * **Android: ART's libsigchain sits in front** (S0006 step 5). In an app process it interposes `sigaction`
   and owns the kernel's SIGSEGV action: ours becomes its "user" action, called after ART's fault manager
   (which takes only faults in ART's own generated code on a Runnable thread) and debuggerd's GWP-ASan hook.
