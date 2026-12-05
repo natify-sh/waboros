@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-03
+updated: 2026-12-05
 ---
 
 # Testing
@@ -127,7 +127,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   S0014 step (the section at step 6), and the inventory dump of an accepted file (`dump.py` and the C
   dumper print the same text). Each file runs in a fresh engine that holds the unmutated file of its
   compiler string, with the test compiler (a callback into the Python compiler) and without one. Explicit
-  files only (the guard handler is step 4); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
+  files only until step 4b (the C guard handler is step 4a's; the corpus in full is step 4b's); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
   the files are also written to `build/cloader-seeds` (`WABOROS_CLOADER_SEEDS`; the first 3 of each
   family, class, step and section, and every whole-file case: 11 MB, not committed) for `waboros_run
   --check` under sanitizers and, later, as fuzzer seeds. CI: jobs `sljit` (Linux x86-64) and `arm64`
@@ -157,6 +157,17 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   a nested call, an interrupt). Sanitizers (item 8): here, GCC `address,undefined` builds `build/asan`, runs
   `ctest -R loader_` and, with GCC's runtimes preloaded, the step-3 list through the shim (LESSONS 171); CI's
   `sljit` job installs Clang's sanitizer runtime and runs `ctest -R loader_` with `address,undefined,function`.
+  S0017 step 4a (Linux glibc x86-64, registered only where the handler is built): ctest `loader_guard`
+  (`native/tests/loader/test_guard.c`) runs the C guard handler on hand-assembled guard code, each case in a
+  forked child: a trap at a fault point; faults that are not ours ending as without us (outside every
+  reservation, at a PC that is not a fault point, in C code, a sent SIGSEGV after `SIG_DFL`, `SIG_IGN`
+  before us); foreign handlers before ours (`SA_SIGINFO`, plain, a returning `SA_RESETHAND` one that must not
+  loop) and a chaining one after ours; `broken` for `SIG_DFL`, `SIG_IGN` and a declared non-chaining image;
+  a second copy of the loader (the shared library, `dlopen`'d) in both install orders; another thread;
+  removed entries; registry growth; and `si_code` deciding (the handler called directly with a crafted
+  siginfo). ctest `loader_link_guard` runs `loader_link` on the committed guard host file. Both need
+  `ASAN_OPTIONS=handle_segv=0` under the sanitizers (their ctest `ENVIRONMENT`; else ASan is the previous
+  handler and reports the foreign faults itself, LESSONS 173).
   `tests/jit/test_host_word.py` (D75): the word a host receives, per import (`call`,
   `call_indirect`, `return_call`), libcall and nested entry, on the machine's JIT and each
   development compiler of its architecture, in-process and through files; the Win64 bridges of the

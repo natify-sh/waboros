@@ -68,6 +68,7 @@ typedef struct Ld {
 	uint64_t off[NSEC], size[NSEC];
 	Sb sb[ND];
 	uint32_t mach, flags;
+	uint64_t traps_at, ntraps;
 	const uint8_t *comp; /* the compiler string */
 	uint32_t comp_n;
 	/* what the payloads parsed so far give the ones after (artifact._Env) */
@@ -820,10 +821,19 @@ static void parse_header(Ld *L) {
 	if (isa != 1) bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "isa_level is not 1");
 	if (f0) bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "isa_features is not 0");
 	if ((L->flags & ~0xFF01u) || (L->flags & 1) != ((L->flags >> 8 & 0xFF) != 0))
-		bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "flags: bit 0 and GUARD_LOG2 (bits 8-15) only, set together");
-	if (L->flags & 1) {
+		bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "flags is not bit 0 and GUARD_LOG2 (bits 8-15) only, set together");
+	if (L->flags & 1) { /* the messages name the field as artifact._no does (S0017 B6) */
+		char why[120], t[200];
 		if ((L->flags >> 8 & 0xFF) > GUARD_LOG2) bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "GUARD_LOG2 is above 25");
-		bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "BOUNDS_GUARD is set: this loader has no fault handler yet (step 4)");
+#ifdef WABOROS_RUNTIME
+		if (os_guard_install(why, sizeof why) == 0 && os_guard_broken(why, sizeof why) == 0) why[0] = 0;
+#else
+		snprintf(why, sizeof why, "this build has no runtime");
+#endif
+		if (why[0]) {
+			snprintf(t, sizeof t, "flags BOUNDS_GUARD is set, this loader cannot run guard code here (%s)", why);
+			bail(L, NAMES[S_HEADER], NAMES[S_HEADER], t);
+		}
 	}
 	if (f1) bail(L, NAMES[S_HEADER], NAMES[S_HEADER], "features_required is not 0");
 }
@@ -1266,6 +1276,8 @@ static void payloads(Ld *L) {
 	check_stackmaps(L);
 	r = rd(L, S_TRAPS);
 	n = rd_count(&r, 8);
+	L->traps_at = L->off[S_TRAPS] + 4;
+	L->ntraps = n;
 	sb_f(L, D_TRAPS, "traps %llu", U(n));
 	for (i = 0; i < n; i++) {
 		uint32_t f = rd_u32(&r), t = rd_u32(&r);
@@ -1477,6 +1489,9 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	m->start = L->start;
 	m->data_start = L->data_start;
 	m->heap = (uint8_t)L->heap;
+	m->flags = L->flags;
+	m->traps_at = L->traps_at;
+	m->ntraps = L->ntraps;
 	m->users = 1;
 	*out = m;
 }
@@ -1609,6 +1624,7 @@ int waboros_module_load(waboros_engine *eng, const uint8_t *b, size_t n, waboros
 void waboros_module_unref(waboros_module *m) {
 	if (--m->users) return;
 #ifdef WABOROS_RUNTIME
+	if (m->gslot) os_guard_remove(0, m->gslot - 1); /* before the unmap; the map (m->b) after it */
 	if (m->code) os_unmap(m->code, m->code_mapped);
 #endif
 	pool_release(m->pool);

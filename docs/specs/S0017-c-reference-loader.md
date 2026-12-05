@@ -333,7 +333,7 @@ int waboros_table_grow(waboros_store *, const waboros_extern *, uint64_t delta, 
 int waboros_table_get(waboros_store *, const waboros_extern *, uint64_t i, uint64_t *v, waboros_error *);
 int waboros_table_set(waboros_store *, const waboros_extern *, uint64_t i, uint64_t v, waboros_error *);
 void waboros_host_message(waboros_store *, const char *msg); /* in a host function: its status 13's text */
-int  waboros_guard_nonchaining(const void *addr);   /* process-wide: the image holding addr never chains */
+int  waboros_guard_nonchaining(const void *addr, const char *reason); /* process-wide: the image holding addr never chains */
 ```
 * **`WABOROS_E_GUARD`** (B1): a call into a store with guard code while the handler chain is
   broken ("Calls, traps, exceptions"). The message is Python's `guard.LOST` text with the reason
@@ -341,7 +341,12 @@ int  waboros_guard_nonchaining(const void *addr);   /* process-wide: the image h
 * **`waboros_guard_nonchaining`** (B1): `dladdr(addr)`'s `dli_fbase` joins a small fixed set of
   images under the process lock. It returns `WABOROS_E_ARG` when `dladdr` finds no image and
   `WABOROS_E_RESOURCE` when the set is full; on a row without a handler it records nothing and
-  returns `WABOROS_OK`.
+  returns `WABOROS_OK`. `reason` (kept, not copied) is the text `broken` reports when that
+  image's handler is above ours; the shim passes Python's ("an interpreter's handler
+  (faulthandler or signal) above ours"). With NULL, the loader's own text names the image's path
+  last ("a handler of a non-chaining image above ours: PATH"), so a cut message keeps its closing
+  parenthesis; that text differs from Python's and is not a contract (A12). The reason gets
+  60 bytes of the 200-byte message after the `LOST` prefix (4a review).
 * **Values** are part-3 slots: an i32 is zero-extended, a v128 takes two slots.
 * **References at the API** (arguments, results, globals, tables, a host function's slots), as
   `_StoreStacks.from_raw`/`to_raw`:
@@ -860,7 +865,17 @@ instance's roots registered (B6).
   * a previous `SIG_DFL` or `SIG_IGN` is put back with `sigaction` and the handler returns. Only
     in this case is the signal sent again with `raise`: on Linux when `si_code <= 0`, on macOS
     always;
+  * the previous action's flags are applied as the kernel would have at delivery (4a review):
+    `SA_RESETHAND` puts `SIG_DFL` back before its handler runs (else a handler that returns makes
+    the fault loop forever), and its `sa_mask` is blocked, and the signal unblocked under
+    `SA_NODEFER`, while it runs (`pthread_sigmask`, then the mask restored). The Python runtime's
+    emitted handler does not do this yet (S0006, RISKS R6);
   * Windows returns `EXCEPTION_CONTINUE_SEARCH`.
+* **Reading the registry** (4a review): the handler loads a table's head and an entry's `hi` with
+  acquire loads and writers store them with release stores (GCC/Clang `__atomic` builtins; plain
+  moves on x86-64, the barriers aarch64 needs; C11 atomics wait for D58). An entry whose `lo` is 0
+  is skipped, and the scan goes on after a fault point is not found in an area, so a reader that
+  pairs a freed `lo` with a reused slot's new `hi` never hides the real area.
 * **`broken`**, the rule checked at every entry and after a host call (after `guard.broken`):
   * our handler is the current action of each signal: intact;
   * `SIG_DFL` or `SIG_IGN`: broken;
@@ -1070,7 +1085,7 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 | 6 | Linux aarch64 (native, QEMU with BTI), mixed stores, `make_files.py`, the committed files, CoreMark (`run_coremark_jit.py` takes a `.wbo`), sanitizers, fuzz job; the `ms_abi` Win64 test | runner + jit-engineer, then reviewer | items 3, 5, 7, 8, 9 on Linux, both architectures | C ~200, Python ~150, CI ~120 |
 | 6.1 | Build sizes | runner | a BENCHMARKS.md section; Open question 1 answered from it | tools ~40 |
 | 7 | macOS x86-64 and arm64 (`os_posix.c`'s Apple parts) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both macOS runners | C ~300, CI ~30 |
-| 8 | Windows x64 and ARM64 (`os_windows.c`, the vectored handler, CET continuation targets, the Win64 `entry`) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both Windows runners; a `/CETCOMPAT` build of `waboros_run` runs the guard traps on x64; an MSVC `/fsanitize=address` build runs ctest (item 8) | C ~450, CMake ~30, CI ~30 |
+| 8 | Windows x64 and ARM64 (`os_windows.c`, the vectored handler, CET continuation targets, the Win64 `entry`; the runtime functions Windows does not build yet, `waboros_guard_nonchaining` among them, since `os_posix.c` and `instance.c` are POSIX-only) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both Windows runners; a `/CETCOMPAT` build of `waboros_run` runs the guard traps on x64; an MSVC `/fsanitize=address` build runs ctest (item 8) | C ~450, CMake ~30, CI ~30 |
 | 9 | Linux musl (x86-64, aarch64) and Android (x86-64, arm64): the bionic and musl notes of `os_posix.c`, the NDK build (CMake's Android toolchain file; the shared library for the shim), the CI steps | jit-engineer + runner, then reviewer | musl, both architectures: items 1, 5, 7 and 8's `waboros_run` runs (no sanitizer); a fully static `waboros_run` (`-static`, musl libc linked in; `file` reports "statically linked", `ldd` none) runs CoreMark and the committed files, and the same binary runs on a glibc host of its architecture (maintainer, 2026-12-03); and item 3 with `cloader-jit-x86_64` in the x86-64 container. Android x86-64: `tests/cloader/test_android.py` in the cell's app (the shim loads the NDK-built library; guard faults through libsigchain, as `tests/jit/test_android.py`), and `waboros_run` over `adb shell` (no ART) for CoreMark and the committed files. Android arm64: the same where an arm64 emulator runs, else the build | C ~60, CMake ~30, Python ~80, CI ~100 |
 | 10 | Docs ("Docs this changes"), a DECISIONS entry | orchestrator | `python3 tools/check_docs.py` | — |
 | 11 | Final review without the implementers' reasoning: the whole loader against S0014, S0015 and this spec, C99 conformance | reviewer | findings closed | — |
@@ -1402,3 +1417,35 @@ When approved and implemented:
   1 230, because the engine compiled explicit whatever the mode; the oracle through files in guard mode passes
   63 335 on both compilers; the committed x86-64 guard files "agreed" only by the step (Python refuses them on
   `compiler`, C on `BOUNDS_GUARD`), which Q4's field comparison closes.
+* 2026-12-05: step 4a done (Linux glibc x86-64): the guard handler in C (`os_posix.c`, under `WABOROS_GUARD &&
+  __linux__ && __x86_64__ && __GLIBC__`; stubs that refuse elsewhere): the registry of guard.py (two tables, `hi`
+  written last and zeroed first in every copy, old tables kept), installation at the first guard file's step 5, the
+  handler (`si_code`, `REG_RIP` at a fault point by binary search over the file's `.waboros.traps` in place,
+  `si_addr` in a reservation; else the chain of S0006), `broken` with `waboros_guard_nonchaining` (`dladdr`),
+  `WABOROS_E_GUARD`; the hooks: step 5 installs and checks (its messages name the field as `artifact._no`), a guard
+  module's code area registered at its mapping and removed before the unmap, each i32 memory of a guard instance
+  registered once and removed before its unmap, the chain checked at every entry and after every `dispatch` call.
+  ctest `loader_guard` (`native/tests/loader/test_guard.c`, 17 cases in forked children, two copies through the
+  dlopen'd shared library) and `loader_link_guard`, both with `ASAN_OPTIONS=handle_segv=0` (without it ASan is the
+  previous handler and reports the foreign faults itself). Numbers: ctest 12/12 after a fresh build; GCC
+  `address,undefined`: `ctest -R loader_` 8/8; Clang: 8/8; `-DWABOROS_GUARD=OFF`: 10/10, guard files refused at
+  step 5; both engines on `step3.txt` (explicit, the engines unchanged): pass 63 269, fail 0, xfail 66; with the
+  engines' explicit compile bypassed by a scratch hook (4b's work), guard and `auto` also pass 63 269, fail 0.
+  Mutants of the handler (no reservation check, any PC of an area taken, no `raise` after a restored `SIG_DFL`, a
+  grown table without the live entries) each fail the ctest; calling a previous `SA_SIGINFO` handler as a plain one
+  is not caught (on x86-64 the arguments stay in their registers). Size: C sources +309 lines (estimate about
+  270), CMake +29, ctest 195 (about 230).
+* 2026-12-05: step 4a review fixes (no correctness bug found): the chain applies the previous action's
+  `SA_RESETHAND` (`SIG_DFL` first; a returning handler made a foreign fault loop forever), `sa_mask` and
+  `SA_NODEFER`; the registry's head and `hi` are published with release stores and read with acquire loads
+  (`__atomic` builtins; the -O2 x86-64 code has no fence and the same instructions), and the handler skips an
+  entry whose `lo` is 0 and goes on scanning after a failed search (a freed `lo` paired with a reused slot's `hi`
+  could turn a real trap on another thread into a crash); the `WABOROS_E_GUARD` check runs after the store records
+  its owner (`entered`), as `Instance.call`; `waboros_guard_nonchaining(addr, reason)` takes the text `broken`
+  reports (A12; the shim passes Python's), and the `LOST` message keeps its closing parenthesis; ctest
+  `loader_link_guard` and `loader_guard` are registered only where glibc is (`check_symbol_exists(__GLIBC__)`);
+  `loader_guard` gains a returning `SA_RESETHAND` handler before ours (must end with SIGSEGV; each child has a
+  20 s alarm) and `si_code` deciding (the handler called with a crafted siginfo), 19 cases; the mutants "no
+  `SA_RESETHAND` reset" (SIGALRM, not SIGSEGV) and "`si_code` ignored" fail it. The Python runtime's emitted
+  handler has the same `SA_RESETHAND` gap and the same read shape (and a 32-bit compare of the offset): recorded in
+  S0006 and RISKS R6, to be fixed as its own step. LESSONS 173 (ASan as the previous SIGSEGV handler).

@@ -21,7 +21,8 @@ enum waboros_code { /* never a trap number: the trap is in `trap` */
 	WABOROS_OK, WABOROS_E_NOT_OURS, WABOROS_E_REFUSED, WABOROS_E_NEEDS_COMPILER,
 	WABOROS_E_NO_GC_BUILD, WABOROS_E_NO_COLLECTOR, WABOROS_E_LINK, WABOROS_E_TYPE,
 	WABOROS_E_ARG, WABOROS_E_THREAD, WABOROS_E_TRAP, WABOROS_E_INTERRUPT, WABOROS_E_EXCEPTION,
-	WABOROS_E_HOST, WABOROS_E_LOST, WABOROS_E_RESOURCE, WABOROS_E_INTERNAL
+	WABOROS_E_HOST, WABOROS_E_LOST, WABOROS_E_RESOURCE, WABOROS_E_INTERNAL,
+	WABOROS_E_GUARD /* 17: a call into guard code while the fault handler's chain is broken */
 };
 
 typedef struct {
@@ -109,6 +110,13 @@ int waboros_memory_grow(waboros_store *, const waboros_extern *, uint64_t delta,
 int waboros_table_grow(waboros_store *, const waboros_extern *, uint64_t delta, uint64_t init, uint64_t *old,
                        waboros_error *);
 int waboros_memory_data(waboros_store *, const waboros_extern *, uint8_t **base, uint64_t *size);
+
+/* ---------------------------------------------------------------- the guard handler (step 4a) */
+/* Process-wide: the image holding `addr` never chains, so its handler above ours breaks the chain
+ * (the shim declares the Python interpreter's). `reason` (kept, not copied; NULL: the loader's own
+ * text with the image's path) is what a broken chain then reports. WABOROS_E_ARG: no image;
+ * WABOROS_E_RESOURCE: full. */
+int waboros_guard_nonchaining(const void *addr, const char *reason);
 
 #ifdef __cplusplus
 }

@@ -20,6 +20,14 @@ void *os_reserve(uint64_t n);                 /* no access; NULL on failure */
 int os_commit(void *p, uint64_t n);           /* read-write; 0 on success */
 uint64_t os_thread_id(void);
 int os_stack_bounds(uint64_t *lo, uint64_t *hi); /* 0: unknown */
+/* the guard handler (S0017 "The guard handler"; Linux glibc x86-64 in step 4a, elsewhere these
+ * refuse): install once per process, 0 on success; broken: 0 intact, else the reason in `why`;
+ * add: kind 0 a code area {lo, hi, fault map of `count` u32 pairs}, kind 1 a reservation {lo, hi};
+ * the slot, or -1 (out of memory); remove before the area is unmapped */
+int os_guard_install(char *why, size_t n);
+int os_guard_broken(char *why, size_t n);
+int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map, uint64_t count);
+void os_guard_remove(uint32_t kind, int64_t slot);
 
 /* ---------------------------------------------------------------- the runtime's entry (entry.c) */
 typedef struct {
@@ -98,9 +106,12 @@ struct waboros_module {
 	Elem *elems;
 	Data *datas;
 	uint8_t heap;
+	uint32_t flags;             /* the header's: bit 0 BOUNDS_GUARD */
+	uint64_t traps_at, ntraps; /* the fault map: ntraps u32 pairs at b + traps_at */
 	/* the code, mapped at the first instantiation; freed with the last user */
 	uint8_t *code;
 	uint64_t code_mapped;
+	int64_t gslot; /* the code area's guard registry slot + 1; 0: none */
 	uint32_t users; /* the handle and each instance */
 };
 uint64_t waboros_ld64(const uint8_t *p);

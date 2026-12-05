@@ -272,6 +272,16 @@ The BSDs are not a target (TARGETS.md), so they have no row.
   faulthandler's state, so faulthandler enabled after the C handler below a foreign handler is
   not detected (RISKS R6). A broken chain refuses a guard file at step 5, fails a call with
   `WABOROS_E_GUARD`, and fails a host call's return with status 13.
+* **Known gaps of the Python runtime's handler** (`x86_64/abi.py`, `aarch64/abi.py`; 2026-12-05):
+  the previous action's `SA_RESETHAND` is not applied (the kernel would reset it to `SIG_DFL` at
+  delivery; through our handler a previous handler that returns leaves itself installed, so the
+  fault repeats forever instead of ending the process), nor its `sa_mask` and `SA_NODEFER`; and the
+  registry scan stops at the first area whose `[lo, hi)` holds the PC, so a reader that pairs a
+  freed `lo` (0) with a reused slot's new `hi` takes `[0, hi)`, misses the fault point and passes a
+  real guard trap of another thread on (a crash), where it compares the offset with 32 bits (a
+  64-bit `PC - 0` whose low half equals a fault offset would resume at the wrong place). The C
+  loader's handler does all three right (S0017 step 4a review); the Python handler is fixed as its
+  own step.
 
 * **Artifacts**: a host that cannot run guard code refuses a `BOUNDS_GUARD` artifact as it refuses
   an ISA level (D33, D42): a thin file is refused naming the reason; the cache and fat files are
@@ -920,3 +930,7 @@ reservation is a crash, not a trap: the explicit-mode tests and differential run
 * 2026-12-05: the row table gains the C loader's handler per row (S0017 steps 4, 6-9; none on Linux musl
   aarch64, opt-in on Android arm64), and "Selection and fallback" states its `broken` rule and the residual it
   cannot see (S0017 B5).
+* 2026-12-05: known gaps of the Python runtime's handler recorded ("Selection and fallback"): the previous
+  action's `SA_RESETHAND` (a returning handler makes a foreign fault loop), `sa_mask` and `SA_NODEFER`; the
+  registry scan's freed-`lo` race and its 32-bit offset compare. Found by the S0017 step 4a review, which fixed
+  them in the C handler; the Python handler gets its own step.

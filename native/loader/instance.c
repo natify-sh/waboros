@@ -52,6 +52,7 @@ typedef struct {
 	uint8_t *base;
 	uint64_t res, pages, max, declared; /* declared: the type's maximum (import checks), if has_max */
 	uint8_t a64, has_max;
+	int64_t gslot; /* the reservation's guard registry slot + 1; 0: none */
 	Users users;
 } Mem;
 typedef struct {
@@ -83,6 +84,7 @@ struct waboros_store {
 	int has_owner, entered;
 	uint64_t exit[3], exn; /* the exit record {sp, pc, frame}; the pending-exception word */
 	int bounds_read, bounds_ok;
+	int guard; /* guard-mode code in the store: the chain is checked at every entry (`StoreState.guard`) */
 	uint64_t stack_lo;
 	waboros_instance **inst;
 	size_t ninst, capinst;
@@ -112,6 +114,20 @@ static int fail(waboros_error *e, int code, const char *msg) {
 	return code;
 }
 static uint64_t addr(const void *p) { return (uint64_t)(uintptr_t)p; }
+
+/* guard.LOST with the reason of a broken chain, into `out` (200 bytes: the reason gets 60 and a cut
+ * one keeps the closing parenthesis); 0 when the chain is intact */
+static int lost(char *out) {
+	static const char P[] = "the guard-page fault handler no longer receives SIGSEGV: guard-mode code cannot run "
+	                        "(S0006 Q1); compile with WABOROS_JIT_BOUNDS=explicit (";
+	size_t k = sizeof P - 1;
+	if (!os_guard_broken(out + k, 200 - k - 1)) return 0;
+	memcpy(out, P, k);
+	k += strlen(out + k);
+	out[k] = ')';
+	out[k + 1] = 0;
+	return 1;
+}
 
 /* ---------------------------------------------------------------- the one-thread rule (store.py) */
 static int claim(waboros_store *s, int *took) {
@@ -162,6 +178,7 @@ static void inst_free(waboros_instance *in) {
 	uint32_t i;
 	for (i = m->nmimp; in->mems && i < m->nmems; i++)
 		if (in->mems[i]) {
+			if (in->mems[i]->gslot) os_guard_remove(1, in->mems[i]->gslot - 1); /* before the unmap */
 			if (in->mems[i]->base) os_unmap(in->mems[i]->base, in->mems[i]->res);
 			free(in->mems[i]->users.u);
 			free(in->mems[i]);
@@ -375,6 +392,10 @@ static int call_func(waboros_store *s, waboros_instance *in, uint32_t f, uint64_
 	if (!claim(s, &took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
 	s->entered = 1;
 	s->depth++;
+	if (s->guard && lost(e->msg)) { /* any entry may reach guard code; after `entered`, as Instance.call */
+		code = e->code = WABOROS_E_GUARD;
+		goto out;
+	}
 	if (s->active == 0) { /* no JIT frame below, whatever the store's depth */
 		uint64_t sp, lim;
 		size_t i;
@@ -744,6 +765,7 @@ static int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
 	} else {
 		waboros_cpy(s->msg, sizeof s->msg, "host call with an invalid word");
 	}
+	if (st == 0 && s->guard && lost(s->msg)) st = S_HOST; /* back into guard code (B4) */
 	s->vsp = saved;
 	ctx[W_HOST_ERROR] = (uint64_t)(uint32_t)st; /* the last action (D34) */
 	return 0;
@@ -927,6 +949,17 @@ static int instantiate(waboros_store *s, waboros_module *m, waboros_instance *in
 		ctx[W_FIRST_VAR + 2 * i + 1] = in->mems[i]->pages << 16;
 		if (users_add(&in->mems[i]->users, in, W_FIRST_VAR + 2 * i)) return fail(e, WABOROS_E_RESOURCE, "out of memory");
 	}
+	if (m->flags & 1) { /* before any of its code can run (S0006): its i32 memories, imported ones too */
+		for (i = 0; i < m->nmems; i++) {
+			Mem *me = in->mems[i];
+			int64_t slot;
+			if (me->a64 || me->gslot) continue; /* an i64 memory has no fault point and may move (S0009) */
+			if ((slot = os_guard_add(1, addr(me->base), addr(me->base) + me->res, NULL, 0)) < 0)
+				return fail(e, WABOROS_E_RESOURCE, "out of memory (the guard registry)");
+			me->gslot = slot + 1;
+		}
+		s->guard = 1;
+	}
 	for (r = 0; r < m->nrecs; r++) { /* {C entry, type id, context}; an import's: its origin's (D32) */
 		uint32_t f = waboros_ld32(m->b + m->recs_at + 4 * (uint64_t)r);
 		Fn o = origin(in, f);
@@ -1081,6 +1114,14 @@ int waboros_instantiate(waboros_store *s, waboros_module *m, const waboros_exter
 	in->ddrop = (uint8_t *)calloc(m->ndatas + 1, 1);
 	os_lock(m->eng->lock); /* the module's code: mapped at its first instantiation, shared */
 	if (!m->code) m->code = os_exec_map(m->b + m->text_at, m->code_n, &m->code_mapped);
+	if (m->code && (m->flags & 1) && !m->gslot) { /* its fault map, before any of it runs */
+		int64_t slot = os_guard_add(0, addr(m->code), addr(m->code) + m->code_n, m->b + m->traps_at, m->ntraps);
+		if (slot < 0) {
+			os_unmap(m->code, m->code_mapped);
+			m->code = NULL;
+		}
+		m->gslot = slot + 1;
+	}
 	m->users++;
 	code = !m->code;
 	os_unlock(m->eng->lock);

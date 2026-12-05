@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 
 # Lessons
@@ -1379,3 +1379,12 @@ What went wrong or surprised us while building the PoC, so it is not found again
     `None`) refuses. An i64 table's limits span the whole u64 range, so no in-band sentinel is free.
     Rule: a C port of Python's `None` keeps a flag beside the value (`Lim.has_max`), and a test
     pins the edge value. Found by the review of S0017 step 3a, 2026-12-02.
+173. **Under AddressSanitizer, ASan is the previous SIGSEGV handler our guard handler chains to.**
+    ASan installs its own SIGSEGV handler at start-up (`handle_segv=1`, the default), before any
+    code of ours runs. The C loader's guard handler, installed later, saves it as the previous
+    action, so a fault that is not ours reaches ASan, which prints "SEGV on unknown address" and
+    exits with status 1 instead of the process dying from SIGSEGV. The guard traps still work, but
+    every "foreign fault behaves as without us" check fails (`loader_guard` case 16: got 1, want
+    139). Rule: run guard-mode tests under the sanitizers with `ASAN_OPTIONS=handle_segv=0` (and
+    `UBSAN_OPTIONS=handle_segv=0`); ctest sets it as the test's `ENVIRONMENT` (S0017 item 8).
+    Found: S0017 step 4a, 2026-12-05.
