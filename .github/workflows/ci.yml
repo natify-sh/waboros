@@ -207,7 +207,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with: { cache-python: true }  # the managed Pythons too, not only the packages
       - run: uv sync --python 3.13
-      - run: sudo apt-get install -y qemu-user
+      - run: sudo apt-get update -q && sudo apt-get install -y qemu-user  # update first: a stale index 404s once the mirror moves on
       # S0016 step 0: native/ built natively, its BTI tests under QEMU (CMake applies the emulator
       # to add_test of targets also when not cross-compiling, which registers bti_control): the
       # ping-pong of tail calls must pass, the control without the pad must die of SIGILL
