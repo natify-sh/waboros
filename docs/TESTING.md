@@ -126,8 +126,10 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   `E1-fat`, `E2-fat`, `fat`: S0017 "Designed exceptions to Decision 6"): per file, accept or refuse, the
   S0014 step (the section at step 6), and the inventory dump of an accepted file (`dump.py` and the C
   dumper print the same text). Each file runs in a fresh engine that holds the unmutated file of its
-  compiler string, with the test compiler (a callback into the Python compiler) and without one. Explicit
-  files only until step 4b (the C guard handler is step 4a's; the corpus in full is step 4b's); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
+  compiler string, with the test compiler (a callback into the Python compiler) and without one. Since step
+  4b every family runs in both bounds modes, and a step-5 refusal is compared by its field too (the text
+  between `.waboros.header: ` and ` is `); guard files are skipped only where the C loader has no handler
+  (`shim.guard_handler()`: Linux glibc x86-64 has one); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
   the files are also written to `build/cloader-seeds` (`WABOROS_CLOADER_SEEDS`; the first 3 of each
   family, class, step and section, and every whole-file case: 11 MB, not committed) for `waboros_run
   --check` under sanitizers and, later, as fuzzer seeds. CI: jobs `sljit` (Linux x86-64) and `arm64`
@@ -136,7 +138,8 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   needs a compiler) on every `cloader` row.
   S0017 steps 2 and 3a (Linux x86-64): the S0001 engines `cloader-jit-x86_64` and `cloader-jit-sljit-x86_64`
   (`tests/cloader/engine.py`, registered by `tests.spec.run` when the loader library is built): the Python
-  compiler writes a fat file in explicit mode, the C loader loads, links (imports resolved by name in the
+  compiler writes a fat file in the mode `WABOROS_JIT_BOUNDS` gives (since step 4b; `auto` installs the
+  Python runtime's handler beside the C loader's), the C loader loads, links (imports resolved by name in the
   shim, checked in C), instantiates and calls it in-process. `tests/cloader/step3.txt`
   (`python -m tests.cloader.step3`: the claimed files without the `gc/` and `exceptions/` ones that have a
   module needing the heap) runs with `--xfail tests/cloader/step3-xfail.txt` on both engines;
@@ -168,6 +171,13 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   siginfo). ctest `loader_link_guard` runs `loader_link` on the committed guard host file. Both need
   `ASAN_OPTIONS=handle_segv=0` under the sanitizers (their ctest `ENVIRONMENT`; else ASan is the previous
   handler and reports the foreign faults itself, LESSONS 173).
+  S0017 step 4b: `step3.txt` runs on both engines in guard, explicit and `auto` mode, and in guard mode
+  `spec_diff` against the Python loader through files is empty both ways on the 235 files without an xfail
+  entry (CI job `sljit`). `tests/cloader/test_guard.py` puts the C loader's handler beside the Python
+  runtime's in a child interpreter: both install orders with nested calls across them, faulthandler enabled
+  after the C install (`WABOROS_E_GUARD` with Python's reason, the shim having declared the interpreter's
+  image), `SIG_DFL` set in a host function (that call 13, the next `WABOROS_E_GUARD`), and foreign faults
+  ending the process as without us.
   `tests/jit/test_host_word.py` (D75): the word a host receives, per import (`call`,
   `call_indirect`, `return_call`), libcall and nested entry, on the machine's JIT and each
   development compiler of its architecture, in-process and through files; the Win64 bridges of the

@@ -19,11 +19,12 @@ from waboros.frontend.binary import parse
 from waboros.frontend.validate import validate
 from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
+from waboros.targets.jit.common import guard
 
 NAME = "libwaboros_loader_shared.so"
 OK, NOT_OURS, REFUSED, NEEDS_COMPILER, E_INTERNAL = 0, 1, 2, 3, 16
 E_LINK, E_TYPE, E_ARG, E_THREAD, E_TRAP, E_INTERRUPT = 6, 7, 8, 9, 10, 11
-E_HOST, E_RESOURCE = 13, 15
+E_HOST, E_RESOURCE, E_GUARD = 13, 15, 17
 EXTERN_FUNC, EXTERN_TABLE, EXTERN_MEMORY, EXTERN_GLOBAL, EXTERN_TAG = range(5)
 
 
@@ -121,7 +122,24 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_memory_grow.argtypes = [vp, xp, ctypes.c_uint64, u64p, ep]
     lib.waboros_table_grow.argtypes = [vp, xp, ctypes.c_uint64, ctypes.c_uint64, u64p, ep]
     lib.waboros_memory_data.argtypes = [vp, xp, ctypes.POINTER(ctypes.c_void_p), u64p]
+    lib.waboros_guard_nonchaining.argtypes = [vp, ctypes.c_char_p]
+    # the interpreter's image never chains (faulthandler, the `signal` module): its handler above
+    # the C loader's breaks the chain, with Python's reason (S0017 "The guard handler"; `_broken`
+    # finds the image the same way, `guard._image_finder`)
+    libc = ctypes.CDLL(None)
+    for name in ("Py_IncRef", "PyPy_IncRef"):
+        if hasattr(libc, name):
+            st = lib.waboros_guard_nonchaining(ctypes.cast(getattr(libc, name), vp), _PY_REASON)
+            if st != OK:
+                raise RuntimeError(f"waboros_guard_nonchaining({name}) returned {st}")
+            break
     return lib
+
+
+# kept for the process: C keeps the pointer
+_PY_REASON = ctypes.create_string_buffer(
+    b"an interpreter's handler (faulthandler or signal) above ours"
+)
 
 
 @dataclass
@@ -133,19 +151,41 @@ class Result:
     dump: str | None  # the inventory dump of an accepted file
 
 
-_THIN: dict[tuple[bytes, str], bytes] = {}
+_THIN: dict[tuple[bytes, str, str], bytes] = {}
 
 
 def compile_thin(wasm: bytes, target: str) -> bytes:
     """What the test compiler returns for a fat file's wasm: the thin file of the Python compiler
     (what `artifact.load` regenerates); the one definition of "compiled", for C and for Python."""
-    key = hashlib.sha256(wasm).digest(), target
+    key = hashlib.sha256(wasm).digest(), target, guard.mode()  # the mode the compiler sees
     if key not in _THIN:
         m = parse(wasm)
         validate(m)
         c: Any = base.TARGETS[target]().compile(m)
         _THIN[key] = A.write(c, target=target, module_sha256=key[0])
     return _THIN[key]
+
+
+def guard_row() -> bool:
+    """Is this a row where the C loader has a guard handler (S0017 "Rows": Linux glibc x86-64 since
+    step 4a)? There a build without it is a failure under WABOROS_JIT_REQUIRE=1, not a skip."""
+    return MACHINE == 62 and guard.host_row() == "linux-glibc"
+
+
+@functools.cache
+def guard_handler() -> bool:
+    """Does this build of the C loader run guard files here? (S0017 "Rows": Linux glibc x86-64 in
+    step 4.) Asked of the loader itself: the committed guard file of the host is refused at step 5
+    exactly where it has no handler (or the chain is already broken)."""
+    arch = {62: "x86_64", 183: "aarch64"}.get(MACHINE or 0)
+    f = ROOT / "tests" / "artifact" / "data" / f"v1-d75-host-{arch}-guard-thin.wbo"
+    if LIB is None or arch is None or not f.is_file():
+        return False
+    e = Engine(None)
+    try:
+        return e.load(f.read_bytes()).code == OK
+    finally:
+        e.close()
 
 
 class Engine:

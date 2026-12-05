@@ -52,9 +52,9 @@ def bld(text: str) -> bytes:
     return A.write(base.TARGETS[JIT]().compile(m), target=JIT, module_sha256=SHA)
 
 
-def fat_file(wasm: bytes) -> bytes:
+def fat_file(wasm: bytes, mode: str = "explicit") -> bytes:
     with pytest.MonkeyPatch.context() as mp:
-        return A.write(compile_for(wasm, JIT, "explicit", mp), target=JIT, wasm=wasm)
+        return A.write(compile_for(wasm, JIT, mode, mp), target=JIT, wasm=wasm)
 
 
 def _all(f: bytes, patches: list[tuple[int, bytes]]) -> bytes:
@@ -231,40 +231,40 @@ def _payload_cases(add: Callable[..., None]) -> None:
         add("items 1 with only function indices", A.write(c, target=JIT, module_sha256=bytes(32)))
 
 
-def whole_file() -> list[Case]:
+def whole_file(mode: str = "explicit") -> list[Case]:
     out: list[Case] = []
 
     def add(name: str, data: bytes, target: str = JIT, src: bytes | None = None) -> None:
         out.append(Case(name, data, target, src))
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("WABOROS_JIT_BOUNDS", "explicit")
+        mp.setenv("WABOROS_JIT_BOUNDS", mode)
         for part in (_header_cases, _container_cases, _payload_cases):
             part(add)
     return out
 
 
-def truncations() -> Iterator[Case]:
-    """Every prefix of the committed small file (thin and fat, this host's, explicit) and of a GC
+def truncations(mode: str = "explicit") -> Iterator[Case]:
+    """Every prefix of the committed small file (thin and fat, this host's, in `mode`) and of a GC
     module (thin and fat)."""
     arch = JIT.removeprefix("jit-")
     files = {
-        f"small {k}": (DATA / f"v1-d75-small-{arch}-explicit{k}.wbo").read_bytes()
+        f"small {k}": (DATA / f"v1-d75-small-{arch}-{mode}{k}.wbo").read_bytes()
         for k in ("-thin", "")
     }
     gc = wat(f"(module {GC})")
-    v = A.read(fat_file(gc))
+    v = A.read(fat_file(gc, mode))
     files["gc thin"] = A.write(v, target=JIT, module_sha256=v.module_sha256)
-    files["gc fat"] = fat_file(gc)
+    files["gc fat"] = fat_file(gc, mode)
     for name, blob in files.items():
         for n in range(len(blob)):
             yield Case(f"{name} prefix {n}", blob[:n], JIT, blob)
 
 
-def flips(what: str, n: int, seed: int = 12345) -> Iterator[Case]:
+def flips(what: str, n: int, seed: int = 12345, mode: str = "explicit") -> Iterator[Case]:
     """test_strict's byte-flip loop (the same choice of bytes) over the fat file of a module, and
     over its thin file for every other flip (the thin classes E1 and E2 need thin files)."""
-    fat = fat_file(FLIPS[what]())
+    fat = fat_file(FLIPS[what](), mode)
     v = A.read(fat)
     thin = A.write(v, target=JIT, module_sha256=v.module_sha256)
     rnd, code = random.Random(seed), len(v.code)
@@ -305,7 +305,7 @@ def subtype_modules() -> list[str]:
     return out
 
 
-def modules() -> Iterator[Case]:
+def modules(mode: str = "explicit") -> Iterator[Case]:
     """Accepted files, for the dump: the hand-written modules of `test_roundtrip` (every kind of
     import, segment and GC type), the constant-expression module of `test_format`, and every module
     of the pinned spec suite that the JIT compiles (fat files, as `test_spec_suite`)."""
@@ -318,7 +318,7 @@ def modules() -> Iterator[Case]:
     spec = sorted((fetch.CACHE_DIR / "json").rglob("*.wasm")) if fetch.CACHE_DIR.is_dir() else []
     for i, wasm in enumerate(hand + [f.read_bytes() for f in spec]):
         try:
-            blob = fat_file(wasm)
+            blob = fat_file(wasm, mode)
         except Exception:  # malformed, invalid or not compiled by this target: the suite has such
             continue
         yield Case(f"module {i}", blob, JIT, None)

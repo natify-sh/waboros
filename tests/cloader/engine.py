@@ -3,14 +3,15 @@
 writes a fat file, the C loader loads, instantiates and calls it in-process through the shim
 (`shim.py`). `tests.spec.run` runs each `.wast` in its own child, so a C crash costs one file.
 
-Explicit bounds (guard files are step 4). Imports are other instances' exports, resolved here by
+The bounds mode is the one `WABOROS_JIT_BOUNDS` gives the Python compiler, as for the oracle (S0017
+B9): the default `auto` gives guard code on Linux glibc x86-64 and installs the Python runtime's
+fault handler too, so such a run has two handlers in the process; `guard` installs only the C
+loader's. Imports are other instances' exports, resolved here by
 name from the runner's registry (`spectest` is its module, S0017 A1) and checked by the C loader;
 the spec suite has no host functions (`test_runtime.py` has them). References: null, the funcrefs
 the C loader returns, and host values (`ExternRef`, `HostRef`) as host words."""
 
-import os
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
 from typing import Any, cast
 
 from tests.cloader import shim
@@ -40,20 +41,6 @@ M32, M64 = (1 << 32) - 1, (1 << 64) - 1
 GC_REFS = "cloader: GC references at the API (S0017 step 5)"
 KINDS = {"func": shim.EXTERN_FUNC, "table": shim.EXTERN_TABLE, "mem": shim.EXTERN_MEMORY}
 KINDS |= {"global": shim.EXTERN_GLOBAL, "tag": shim.EXTERN_TAG}
-
-
-@contextmanager
-def _explicit():
-    """Explicit bounds while compiling (step 2: the C loader has no fault handler yet)."""
-    old = os.environ.get("WABOROS_JIT_BOUNDS")
-    os.environ["WABOROS_JIT_BOUNDS"] = "explicit"
-    try:
-        yield
-    finally:
-        if old is None:
-            del os.environ["WABOROS_JIT_BOUNDS"]
-        else:
-            os.environ["WABOROS_JIT_BOUNDS"] = old
 
 
 class _Module:
@@ -130,16 +117,15 @@ class CloaderEngine:
         self.store = shim.Store(self.eng)
 
     def load(self, wasm: bytes) -> Module:
-        with _explicit():
-            m = self.py.load(wasm)
-            if isinstance(m, Unsupported):
-                return m
-            c = cast(Any, m).compiled
-            fat = A.write(c, target=self.target, wasm=wasm)
-            try:
-                return _Module(cast(Any, m).mod, self.eng.load_module(fat))
-            except shim.CError as e:
-                raise RuntimeError(f"the C loader refused the file: {e}") from None
+        m = self.py.load(wasm)
+        if isinstance(m, Unsupported):
+            return m
+        c = cast(Any, m).compiled
+        fat = A.write(c, target=self.target, wasm=wasm)
+        try:
+            return _Module(cast(Any, m).mod, self.eng.load_module(fat))
+        except shim.CError as e:
+            raise RuntimeError(f"the C loader refused the file: {e}") from None
 
     def instantiate(self, module: Module, imports: Mapping[str, Instance]) -> Instance:
         if isinstance(module, Unsupported):

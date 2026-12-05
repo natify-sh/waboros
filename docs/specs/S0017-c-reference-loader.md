@@ -1013,10 +1013,16 @@ imports (step 3's Python budget); the others already use WAT.
        WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e \
          --xfail tests/cloader/step3-xfail.txt --json $e-$b.json $(cat tests/cloader/step3.txt); done; done
      ```
-     fail 0 and xpass 0 in each mode. The oracle through files, in guard mode:
-     `WABOROS_JIT_ARTIFACT=1 WABOROS_JIT_BOUNDS=guard uv run python -m tests.spec.run --engine
-     jit-x86_64 --json py-guard.json $(cat tests/cloader/step3.txt)` (and `jit-sljit-x86_64`);
-     `tools/spec_diff.py` on the two reports, both ways, is empty on the 235 files. The guard
+     fail 0 and xpass 0 in each mode. In guard mode, on the 235 files without an xfail entry
+     (`files`, computed from `step3-xfail.txt` as CI does), the oracle through files and the C
+     loader each write a report:
+     ```
+     files=$(grep -vxF "$(grep -v '^#' tests/cloader/step3-xfail.txt | awk '{print $1}' | sed 's/:.*//; s/\.wast$//' | sort -u)" tests/cloader/step3.txt)
+     WABOROS_JIT_ARTIFACT=1 WABOROS_JIT_BOUNDS=guard uv run python -m tests.spec.run --engine jit-x86_64 --json py-guard.json $files
+     WABOROS_JIT_BOUNDS=guard uv run python -m tests.spec.run --engine cloader-jit-x86_64 --json c-guard.json $files
+     ```
+     (and the same for `jit-sljit-x86_64`); `tools/spec_diff.py` on the two reports, both ways,
+     is empty. The guard
      run also passes with the GCC `address,undefined` library in the shim (LESSONS 171), with
      `ASAN_OPTIONS=handle_segv=0:detect_leaks=0`.
 4. `uv run pytest tests/cloader/test_corpus.py`: 0 files outside their class, on Linux x86-64
@@ -1092,7 +1098,8 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 
 * **Order**: P1 and P2, then 0. Step 1 needs P1 (the corpus uses the D75 files) and P2 (the
   steps), and no executable memory or handler. Then 2-6 on Linux glibc (item 4 in full after
-  step 4), 6.1, 7, 8 and 9.
+  step 4), 6.1, 8 (Windows), 7 (macOS) and 9: Windows before macOS (maintainer, 2026-12-06); the
+  step numbers stay as they are, so the references to them hold.
 * **Total** (estimated): about 5 760 lines of C, 1 530 of Python, 160 of CMake and 350 of CI,
   plus P1 and P2.
   This is scaled from the Python sizes: `artifact.py` 1 184, `instance.py` 1 374, and `heap.py`,
@@ -1449,3 +1456,23 @@ When approved and implemented:
   `SA_RESETHAND` reset" (SIGALRM, not SIGSEGV) and "`si_code` ignored" fail it. The Python runtime's emitted
   handler has the same `SA_RESETHAND` gap and the same read shape (and a 32-bit compare of the offset): recorded in
   S0006 and RISKS R6, to be fixed as its own step. LESSONS 173 (ASan as the previous SIGSEGV handler).
+* 2026-12-05: step 4b done (Linux glibc x86-64): the engines compile in the mode `WABOROS_JIT_BOUNDS` gives (B9);
+  the shim declares the interpreter's image non-chaining with Python's reason; the corpus runs every family in
+  both modes, compares a step-5 refusal by its field, and skips guard files only where the C loader has no handler
+  (`shim.guard_handler()`, asked of the loader); `compile_thin`'s cache key includes the mode;
+  `tests/cloader/test_guard.py` (the two handlers in one process in both orders with nested calls, faulthandler
+  after the C install, `SIG_DFL` in a host function, foreign faults); CI job `sljit` runs item 3's step-4 part
+  after the spec fetch. Numbers: both engines on `step3.txt` in guard, explicit and `auto`: pass 63 269, fail 0,
+  xfail 66, skip 1 230 each (`WABOROS_JIT_WALK_CHECK=1`); in guard mode on the 235 files without an xfail entry the
+  oracle through files and the C loader both pass 61 571, and `spec_diff` is empty both ways for `jit-x86_64` and
+  `jit-sljit-x86_64`; the guard runs through the GCC `address,undefined` library (`handle_segv=0`) pass the same
+  with no report. The corpus: 14 tests in 48.7 s (7 in 23.9 s before); guard mode adds whole files 173 {agree 111,
+  E1 3, fat 57, E1-fat 2}, modules 2 689 agree, truncations 31 392 agree, flips CoreMark {agree 2 739, fat 240, E2
+  15, E1 2, E2-fat 4}, GC {agree 2 309, fat 630, E2 43, E2-fat 14, E1 4}, small {agree 2 305, fat 623, E2 46,
+  E2-fat 18, E1 6, E1-fat 2}; the explicit run's committed family, its guard files no longer skipped, is 16
+  {agree 4, fat 4, E1 4, E1-fat 4}. Review fixes: on the row that should have the handler (Linux glibc x86-64) a
+  loader without it fails the guard tests under `WABOROS_JIT_REQUIRE=1` instead of skipping them; where there is no
+  handler the corpus skips only what that row cannot compare (Python accepts, refuses at step 6, or stops at
+  `compiler` where C stops at `flags BOUNDS_GUARD`); the shim checks `waboros_guard_nonchaining`'s result and finds
+  the image by `Py_IncRef` or `PyPy_IncRef`. Size: Python +277/-66 with the review fixes (budget about 250).
+* 2026-12-06: Windows (step 8) comes before macOS (step 7) (maintainer); the numbers are kept.

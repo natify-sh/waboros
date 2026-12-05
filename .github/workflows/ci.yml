@@ -325,10 +325,27 @@ jobs:
           path: .cache/spec
           key: spec-${{ runner.os }}-${{ hashFiles('tests/spec/fetch.py', 'tests/spec/spectest.wat') }}
       - run: uv run python tests/spec/fetch.py
-      # S0017 step 1, item 4 on explicit files: the C reader (the shim over build/native) against the Python
-      # loader on the refusal corpus, the committed files and every spec module's file
+      # S0017 item 4 in full (step 4b): the C reader (the shim over build/native) against the Python loader on the
+      # refusal corpus, the committed files and every spec module's file, in both bounds modes; the guard tests
       - run: uv run pytest -q tests/cloader
         env: { WABOROS_JIT_REQUIRE: "1" }
+      # S0017 item 3, step 4's part (after the spec fetch): both C-loader engines in each bounds mode (`auto`
+      # puts the Python runtime's handler and the C loader's in one process) against step3-xfail.txt; then, in
+      # guard mode, parity both ways with the Python loader through files on the files without an xfail entry
+      - run: |
+          for b in guard explicit auto; do for e in cloader-jit-x86_64 cloader-jit-sljit-x86_64; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e --xfail tests/cloader/step3-xfail.txt $(cat tests/cloader/step3.txt)
+          done; done
+          files=$(grep -vxF "$(grep -v '^#' tests/cloader/step3-xfail.txt | awk '{print $1}' | sed 's/:.*//; s/\.wast$//' | sort -u)" tests/cloader/step3.txt)
+          for t in jit-x86_64 jit-sljit-x86_64; do
+            WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine $t --json py-guard-$t.json $files
+            uv run python -m tests.spec.run --engine cloader-$t --json c-guard-$t.json $files
+            uv run python tools/spec_diff.py py-guard-$t.json c-guard-$t.json
+            uv run python tools/spec_diff.py c-guard-$t.json py-guard-$t.json
+          done
+        env:
+          WABOROS_JIT_WALK_CHECK: "1"
+          WABOROS_JIT_BOUNDS: guard
       - run: uv run python -m tests.spec.run --engine jit-x86_64 --in-process --json spec-jit-x86_64.json
       # in-process, the walk check and poison, both bounds modes; parity both ways on the reports
       - run: |

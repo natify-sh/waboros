@@ -1,10 +1,13 @@
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportPrivateUsage=false
-"""S0017 acceptance item 4 (explicit files, step 1): the C reader and the Python loader agree on
-every corpus file (`cases.py`): accept or refuse, the S0014 step (and, at step 6, the section), and
-for an accepted file the inventory dump, apart from the designed exceptions to Decision 6. Each
-file gets a class from Python's verdict, and the test fails on any file outside its class:
+"""S0017 acceptance item 4 in full (step 1 on explicit files, step 4b on all): the C reader and the
+Python loader agree on every corpus file (`cases.py`): accept or refuse, the S0014 step (and, at
+step 6, the section; at step 5, the field), and for an accepted file the inventory dump, apart from
+the designed exceptions to Decision 6. Each file gets a class from Python's verdict, and the test
+fails on any file outside its class:
 
-* `agree`: the same verdict and step (and section); both dumps equal for an accepted file;
+* `agree`: the same verdict and step (and section at step 6, and the field at step 5: the text
+  between `.waboros.header: ` and ` is ` in both messages, B6); both dumps equal for an accepted
+  file;
 * `E1`, `E2`: a thin file that Python refuses at step 5 on the `compiler` field, or at step 6 on a
   convention that is not the running one, and C accepts (dumps compared with `read(file)`, and with
   the source's, minus the other conventions' `trampolines` lines);
@@ -16,7 +19,10 @@ file gets a class from Python's verdict, and the test fails on any file outside 
   compile.)
 
 Every file runs in a fresh engine that already holds the unmutated file of its compiler string, once
-with the test compiler and once without. Guard files are step 4's (no handler yet). Seeds for the
+with the test compiler and once without. Every family runs in both bounds modes (`mode`); guard
+files are skipped only where the C loader has no fault handler (`shim.guard_handler()`: Linux glibc
+x86-64 has one since step 4a; aarch64 from step 6), so there the guard mode is skipped and the
+committed guard files are not compared. Seeds for the
 fuzzer go to `WABOROS_CLOADER_SEEDS` (default `build/cloader-seeds`): the first 3 files of each
 (family, class, step, section), and every whole-file case."""
 
@@ -42,6 +48,8 @@ from tests.cloader.shim import (
     Engine,
     Result,
     compile_thin,
+    guard_handler,
+    guard_row,
 )
 from tests.jit import need
 from tests.sljit import MACHINE
@@ -51,14 +59,25 @@ FLIPS = int(os.environ.get("WABOROS_CLOADER_FLIPS", "3000"))
 SEEDS = Path(os.environ.get("WABOROS_CLOADER_SEEDS", cases.ROOT / "build" / "cloader-seeds"))
 
 
-@pytest.fixture(autouse=True)
-def explicit(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True, params=["explicit", "guard"])
+def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     need(
         LIB,
         "build/native/libwaboros_loader_shared.so "
         "(cmake -S native -B build/native && cmake --build build/native)",
     )
-    monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
+    if request.param == "guard":
+        if guard_row():
+            need(guard_handler(), "the C loader's guard handler (WABOROS_GUARD, S0017 step 4a)")
+        elif not guard_handler():
+            pytest.skip('the C loader has no fault handler on this host (S0017 "Rows")')
+    monkeypatch.setenv("WABOROS_JIT_BOUNDS", request.param)
+    return request.param
+
+
+def field(msg: str) -> str:
+    """The field a step-5 refusal names (`artifact._no`'s form, which C's messages follow)."""
+    return msg.removeprefix(".waboros.header: ").partition(" is ")[0]
 
 
 def py_verdict(b: bytes, target: str) -> tuple[Any, ...]:
@@ -111,11 +130,18 @@ def judge(c: cases.Case, py: tuple[Any, ...], cc: Result, nc: Result) -> tuple[s
             r.code in (NOT_OURS, REFUSED)
             and r.check == step
             and (step != "6" or r.section == section)
+            and (step != "5" or field(r.msg) == field(msg))
         )
 
     if not fat and same(cc) and same(nc):
         return "agree", ""
-    if wasm is not None and fat and nc.code == NEEDS_COMPILER and nc.check == step:
+    if (
+        wasm is not None
+        and fat
+        and nc.code == NEEDS_COMPILER
+        and nc.check == step
+        and (step != "5" or field(nc.msg) == field(msg))
+    ):
         ok = cc.code == OK and cc.dump == dump(compile_thin(wasm, JIT))
         ok = ok and (step != "6" or nc.section == section)
         return (
@@ -155,8 +181,9 @@ def run(files: Iterable[cases.Case], family: str) -> Counter[str]:
     seeds: Counter[tuple[str, ...]] = Counter()
     for c in files:
         py = py_verdict(c.data, c.target)
-        if guard_file(c.data) and (py[0] == "accept" or py[1] == "6"):
-            counts["skipped: guard (step 4)"] += 1
+        nohandler = not guard_handler() and guard_file(c.data)
+        if nohandler and (py[0] == "accept" or (py[0] == "refuse" and py[1] == "6")):
+            counts["skipped: guard (no C handler here)"] += 1
             continue
         res = []
         for target in (JIT, None):  # with the test compiler, then without
@@ -170,6 +197,16 @@ def run(files: Iterable[cases.Case], family: str) -> Counter[str]:
                 ), f"{c.name}: the source is refused by C only: {r.check} {r.msg}"
             res.append(e.load(c.data))
             e.close()
+        if (  # Python stops at `compiler`, before the guard check that C, without a handler, fails
+            nohandler
+            and py[0] == "refuse"
+            and py[1] == "5"
+            and field(py[3]) == "compiler"
+            and res[1].check == "5"
+            and field(res[1].msg) == "flags BOUNDS_GUARD"
+        ):
+            counts["skipped: guard (no C handler here)"] += 1
+            continue
         cls, why = judge(c, py, res[0], res[1])
         counts[cls or "OUTSIDE"] += 1
         if cls is None:
@@ -180,7 +217,7 @@ def run(files: Iterable[cases.Case], family: str) -> Counter[str]:
             py[0] if py[0] == "accept" else py[1],
             py[2] if py[0] == "refuse" else "",
         )
-        if family == "whole files" or seeds[key] < 3:
+        if family.startswith("whole files") or seeds[key] < 3:
             seeds[key] += 1
             SEEDS.mkdir(parents=True, exist_ok=True)
             (
@@ -191,24 +228,26 @@ def run(files: Iterable[cases.Case], family: str) -> Counter[str]:
     return counts
 
 
-def test_whole_file_cases() -> None:
-    run(cases.whole_file(), "whole files")
+def test_whole_file_cases(mode: str) -> None:
+    run(cases.whole_file(mode), f"whole files ({mode})")
 
 
-def test_accepted_modules() -> None:
+def test_accepted_modules(mode: str) -> None:
     need(cases.fetch.CACHE_DIR.is_dir(), "the spec cache (tests/spec/fetch.py)")
-    counts = run(cases.modules(), "modules")
+    counts = run(cases.modules(mode), f"modules ({mode})")
     assert counts["agree"] > 1000
 
 
-def test_committed_files() -> None:
+def test_committed_files(mode: str) -> None:
+    if mode == "guard":
+        pytest.skip("the committed set holds both modes: run once, in the explicit parameter")
     run(cases.committed(), "committed")
 
 
-def test_every_truncation() -> None:
-    run(cases.truncations(), "truncations")
+def test_every_truncation(mode: str) -> None:
+    run(cases.truncations(mode), f"truncations ({mode})")
 
 
 @pytest.mark.parametrize("what", list(cases.FLIPS))
-def test_byte_flips(what: str) -> None:
-    run(cases.flips(what, FLIPS), f"flips {what}")
+def test_byte_flips(what: str, mode: str) -> None:
+    run(cases.flips(what, FLIPS, mode=mode), f"flips {what} ({mode})")
