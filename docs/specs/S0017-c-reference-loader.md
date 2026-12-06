@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # S0017 The C reference loader
@@ -408,6 +408,38 @@ typedef struct { uint32_t nparams, nresults; const uint8_t *types; } waboros_fun
   that fails its check (A11) gets one generic text ("a host function's reference result does not
   match its type"), not `to_raw`'s reason for the case: the status (13) is the contract.
 
+**Step 5's precisions** (amendments of 2026-12-06, "Changes"):
+```c
+enum { WABOROS_REF_STRUCT, WABOROS_REF_ARRAY, WABOROS_REF_I31, WABOROS_REF_EXN };
+/* internal.h, tests only (C1): exported from the shared library, not API */
+typedef struct {
+  uint8_t *heap;                 /* the GC heap's base; NULL: no heap */
+  uint64_t cap, lo, end, cursor, limit, committed;
+  uint64_t collections, roots_calls, roots_words;   /* counts since the store was made */
+  uint64_t exit_record, vstack;  /* addresses: {sp, pc, frame}; the value stack's base */
+  uint64_t entry_ret, entry_saved; /* the runtime entry's return point; its saved block from sp */
+  uint64_t code;                 /* the instance's module code (0 when `inst` is NULL) */
+  int lost;
+} waboros_debug;
+int waboros_debug_get(waboros_store *, const waboros_instance *inst, waboros_debug *);
+```
+* **Test introspection** (C1): `waboros_debug_get` is declared in `internal.h`, not in
+  `waboros.h`: not API, but exported from `waboros_loader_shared` for the shim's runtime tests
+  (the exit record of A9, the heap's numbers, the ROOTS batches, the heap base for a corrupted
+  word, `lost`).
+* **Return values** (C2): `waboros_exception_payload` copies the `npayload` slots of the exception
+  of the last failing entry and returns `WABOROS_OK`; with no exception kept, or `n < npayload`, it
+  returns `WABOROS_E_ARG`. `waboros_rooted` gives 0 and `waboros_ref_kind` −1 for an unknown or
+  released handle. An i31 that crosses as an externref is a handle of kind `WABOROS_REF_I31`.
+* **In every build** (C6): the handle and payload calls exist with `WABOROS_WITH_GC=OFF` too:
+  `waboros_ref_kind` gives −1, `waboros_rooted` 0, `waboros_exception_payload` `WABOROS_E_ARG`,
+  `waboros_ref_release` does nothing, and `waboros_engine_set_collector` returns
+  `WABOROS_E_NO_GC_BUILD`.
+* **Host function types** (C7) stay A3's (nullable abstract funcref and externref only); anyref and
+  exnref host types wait for phase 6. An externref argument that holds an object or an i31 reaches
+  the host as a handle ("References at the API").
+* **Deferred** (A2) stays: step 5's tests need none of those six functions.
+
 ### Host calls (D75)
 Every import word and every libcall and GC-service word in use holds the address of one static
 function, `int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word)`. The bridge calls it
@@ -517,6 +549,26 @@ and exports `begin`, `roots`, `finish` and `is_subtype`.
    * A module with only `throw_ref` and `catch_all(_ref)` has no heap and runs (ARTIFACT.md
      part 3).
    * Whether this build stays is Open question 1.
+   * **When** (C5): `WABOROS_E_NO_GC_BUILD` is given after steps 1-6 have passed, before the
+     trampoline copy is adopted, so a malformed `heap` 1 file gets its own step's refusal first, and
+     a fat `heap` 1 file is never compiled.
+
+**Step 5's precisions** (amendments of 2026-12-06):
+* **Path 1 is the engine having a compiler** (C3): the embedded one or one passed to
+  `waboros_engine_new` (today the shim's test compiler), not the CMake option, which has no compiler
+  until D68. The collector is compiled from `collector_wasm.c`'s bytes through the seam once per
+  engine and read by the strict reader; the compiler decides the bounds mode (the seam's `flags`
+  stay 0). A compile or read failure fails the instantiation or the collection that needed it, with
+  the compiler's or the reader's code and its message prefixed "the GC collector: ".
+* **Path 2's checks** (C4): `waboros_engine_set_collector` loads the file at once and checks that
+  its `module_sha256` is the SHA-256 of `collector_wasm.c`'s bytes (else `WABOROS_E_REFUSED`, "not the
+  GC collector: module_sha256 differs"), and that it exports `begin` `(i32 i32 i32 i32) -> ()`,
+  `roots` `(i32) -> ()`, `finish` `() -> i32` and `is_subtype` `(i64 i64) -> i32` and imports only
+  `gc.heap`, an unshared i32 memory (else `WABOROS_E_REFUSED`, the export or import named). A
+  `WABOROS_COLLECTOR_WBO` file is installed by `waboros_engine_new`; one that fails these checks
+  makes it fail with `WABOROS_E_INTERNAL`.
+* The collector instance is made per store at first need (path 1's rule, for both paths), with the
+  store's heap as its `gc.heap` import, and is never in the store's instance array.
 
 ## Semantics
 
@@ -737,7 +789,10 @@ The order of `JitInstance.__init__`:
 9. The start function.
 
 Constant expressions are evaluated on an explicit stack of 128-bit values; an allocation follows
-part 3 and never collects (D61's deviation). The six libcalls and the seven GC services run behind
+part 3 and never collects (D61's deviation). In step 4 of the order, a guard instance with the heap
+registers the heap's reservation with the guard registry, once per store (B3); it is removed before
+the heap is unmapped at `waboros_store_free`. Instantiation refuses a lost store (`WABOROS_E_LOST`,
+as `refuse_lost`). The six libcalls and the seven GC services run behind
 `dispatch`, in the specification's bounds and trap order. A trap during instantiation leaves the
 instance's roots registered (B6).
 
@@ -765,6 +820,11 @@ instance's roots registered (B6).
   * anything else, the private range included, gives `WABOROS_E_INTERNAL`.
 * A host function may call `waboros_call` again: the dispatcher's frame rule and `entry`'s saved
   block make it re-entrant.
+* **A lost store** (D61, as `refuse_lost`): `waboros_call`, `waboros_instantiate`,
+  `waboros_global_get` and `waboros_table_grow` return `WABOROS_E_LOST` with the lost message, and
+  `dispatch` step 7 fails a host call that returns 0 on it.
+* **The exception's values** (C2): `tag` and `npayload` in the error, the slots through
+  `waboros_exception_payload`; a reference in them is a handle.
 
 ### The walk, roots and a collection (`gc.c`, after `walk.py` and `collect.py`)
 * **The walk.** From the exit record, frame by frame through each site's `ret_at`, `up` and
@@ -819,6 +879,15 @@ instance's roots registered (B6).
   * `WABOROS_JIT_GC_POISON=1`: fill the freed space and new space with 0xA5.
   `WABOROS_JIT_GC_VERIFY=1` (`gcverify.py`, a graph digest) is **not** implemented in C; its
   checks run on the Python side of the same files.
+  The C loader reads them at engine creation, Python when a store's heap is made (C9): a test sets
+  the environment before it creates the engine.
+* **Where the walk finds a site** (step 5): code is per module in C, so a return address is looked
+  up in the code range of a module of an instance in the store's array (never the collector's), and
+  its site by a binary search of the module's `.waboros.stackmaps` by `ret`; the fixed points are
+  the runtime entry's return point and saved block (`entry.c`) and the `restore` of each
+  compiler-string copy the store's instances use. Roots are runs of words in place (frames, globals
+  by address, tables, segment items, the handle table, the pending word), duplicates removed by
+  address, so nothing is copied back but the `ROOTS` batches.
 
 ### Executable memory (`os_*.c`)
 * Code is written read-write and then made read-execute (W^X, R2).
@@ -924,6 +993,13 @@ instance's roots registered (B6).
   * `tests.spec.run` runs each `.wast` in its own child, so a C crash costs one file.
     `spec_diff` works unchanged.
   * Expected failures are the target's, copied to `tests/spec/xfail/cloader-<target>.txt`.
+  * **The collector's source** (C11, step 5): with `WABOROS_CLOADER_COLLECTOR=<file.wbo>` the
+    engine has no test compiler and supplies that file with `waboros_engine_set_collector`; with
+    `WABOROS_CLOADER_COLLECTOR=embedded` it has no compiler and uses the build's
+    `WABOROS_COLLECTOR_WBO`. The spec modules still arrive as fat files compiled in Python, which
+    load as thin. `tests/cloader/collector.py` writes the collector file (`uv run python -m
+    tests.cloader.collector OUT.wbo`, the target and bounds mode of the environment); step 6's
+    `make_files.py` reuses it.
   * `cloader-mixed-<arch>` (Linux glibc) alternates `jit-<arch>` and `jit-sljit-<arch>` modules in
     one store.
 * **The refusal corpus** (`tests/cloader/test_corpus.py`, in-process):
@@ -976,6 +1052,21 @@ imports (step 3's Python budget); the others already use WAT.
 | threads | `test_memory64.py::test_another_thread_is_refused_while_a_host_import_runs` |
 | boundary | D71's distinctness (step 6, with mixed stores, A9): a file re-labelled with another compiler version (E1) loads with its own copy, and the two contexts' `HOST_BRIDGE` differ. The Win64 `entry` bytes and a file's `win64` bridge calling `dispatch` through an `ms_abi` function on Linux x86-64, as `tests/sljit/test_win64_bridge.py` does |
 
+**Adaptations** (C8, step 5; Python tests that patch the runtime's internals):
+* `test_nested_entry_from_a_service`: a C service cannot be patched to enter wasm; the scenario runs
+  under `WABOROS_JIT_GC_STRESS=1`, so the collector is the nested entry that writes above the
+  service's slots.
+* `test_an_imported_global_is_a_root`: the C loader never removes an instance from its store; the
+  scenario runs without the removal (the exporter's word and the importer's are one address,
+  visited once).
+* `test_tables_are_roots_in_batches_and_funcref_tables_are_not` and
+  `test_a_table_imported_by_two_instances_is_visited_once`: the batches are counted by
+  `waboros_debug`'s `roots_calls` and `roots_words` around the one stressed call, not by a spy.
+* `test_growth_doubles_never_shrinks_and_flips`: `(lo, cap)` is sampled after each call, not at
+  each `room`.
+* `test_host_values_are_freed_and_reused_lowest_first`: the fillers are 16 384 real host words.
+* Heap words a test corrupts are written at `waboros_debug`'s `heap` plus `waboros_rooted`.
+
 ### Acceptance commands
 1. `cmake -S native -B build/native && cmake --build build/native && ctest --test-dir build/native`:
    0 failures on the six rows of step 0 (Linux glibc, macOS, Windows; musl and Android in step 9).
@@ -1025,6 +1116,33 @@ imports (step 3's Python budget); the others already use WAT.
      is empty. The guard
      run also passes with the GCC `address,undefined` library in the shim (LESSONS 171), with
      `ASAN_OPTIONS=handle_segv=0:detect_leaks=0`.
+   * **Step 5's part** (C10; replaces the step-3 and step-4 lists from step 5a on):
+     `tests/cloader/step5.txt`, written by `uv run python -m tests.cloader.step5`, is every claimed
+     file of `jit-x86_64` (260 files, 65 462 commands at the pinned suite; the oracle through files
+     passes 64 229 and skips 1 233 in both modes, on both compilers). There is no expected-failures
+     file: `step3.py`, `step3.txt`, `step3-xfail.txt` and `test_step3_files.py` are deleted, and
+     `test_step5_files.py` checks the list. In each bounds mode, both engines:
+     ```
+     for b in guard explicit auto; do for e in cloader-jit-x86_64 cloader-jit-sljit-x86_64; do
+       WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e \
+         --json $e-$b.json $(cat tests/cloader/step5.txt); done; done
+     ```
+     pass 64 229, fail 0, skip 1 233. `gc/` and `exceptions/` (22 files) also with the switches, in
+     guard and explicit mode, both engines:
+     ```
+     WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_BOUNDS=$b \
+       uv run python -m tests.spec.run --engine $e $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+     ```
+     pass 905, fail 0, skip 3. `spec_diff` on the whole list, in guard and explicit mode, both
+     compilers, both ways, is empty:
+     ```
+     WABOROS_JIT_ARTIFACT=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine jit-x86_64 --json py-$b.json $(cat tests/cloader/step5.txt)
+     WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-jit-x86_64 --json c-$b.json $(cat tests/cloader/step5.txt)
+     uv run python tools/spec_diff.py py-$b.json c-$b.json; uv run python tools/spec_diff.py c-$b.json py-$b.json
+     ```
+     (and the same for `jit-sljit-x86_64`). The guard runs of the list and of the switches pass
+     with the GCC `address,undefined` library in the shim (LESSONS 171,
+     `ASAN_OPTIONS=handle_segv=0:detect_leaks=0`). CI job `sljit` runs the loops and the switches.
 4. `uv run pytest tests/cloader/test_corpus.py`: 0 files outside their class, on Linux x86-64
    and aarch64 (the reader is OS-independent). Explicit files from step 1, all files from step 4
    (B6: guard files where the C loader has a handler, the guard truncations, the spec modules and
@@ -1049,6 +1167,16 @@ imports (step 3's Python budget); the others already use WAT.
      runs with the switches;
    * a collector file with another `module_sha256` is refused;
    * a pytest ties `collector_wasm.c` to `collector.wasm`.
+   In step 5c (`tests/cloader/test_gc_builds.py` and ctest; Linux glibc x86-64, CI job `cloader`):
+   * `cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF && cmake --build build/native-nogc
+     && ctest --test-dir build/native-nogc`: 0 failures; the committed `v1-d75-small-x86_64-*`
+     files get `WABOROS_E_NO_GC_BUILD`, and a `throw_ref`/`catch_all_ref`-only module runs through
+     the shim (`WABOROS_LOADER_LIB=build/native-nogc`);
+   * the default build, no compiler, no collector: instantiating the small module gives
+     `WABOROS_E_NO_COLLECTOR`, and the store then instantiates and runs a module without the heap;
+   * `uv run python -m tests.cloader.collector /tmp/coll.wbo`, then item 3's switch run on `gc/`
+     and `exceptions/` with `WABOROS_CLOADER_COLLECTOR=/tmp/coll.wbo` (pass 905), and again with a
+     build configured `-DWABOROS_COLLECTOR_WBO=/tmp/coll.wbo` and `WABOROS_CLOADER_COLLECTOR=embedded`.
 7. **CoreMark**: `waboros_run core.<target>.wbo setup --wiring` passes its self-check on every row.
    Its time is alternated with `tools/run_coremark_jit.py` on the same file (BENCHMARKS.md),
    which gains a `.wbo` input in step 6.
@@ -1087,7 +1215,9 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 | 3b | Host functions (D75): `waboros_functype` checked exactly (A3), `waboros_host_func`, `dispatch` for host imports ("Host calls" steps 1-5 and 8; A8, A11), the direct call of an exported host import, `waboros_host_message`, `waboros_memory_grow`, `waboros_table_grow`, `waboros_memory_data`; the shim's host callbacks (A13); `tests/cloader/test_runtime.py` with the non-GC rows of "Runtime tests" (the `test_abi.py` ones rewritten as WAT; A9 moves two); ctest `loader_link` (`native/tests/loader/test_link.c`: the committed `v1-d75-host-x86_64-explicit-thin.wbo` with C host functions: the word and `env`, results masked, the record, thunk, `return_call` and libcall paths, host statuses 3, 11, 14 and a private one, a nested call, an interrupt) | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures; `cmake -S native -B build/asan -DCMAKE_C_COMPILER=gcc -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" && cmake --build build/asan && ctest --test-dir build/asan -R loader_`: 0 failures, and the step-3 list through that library (LESSONS 171); a CI step (Linux x86-64) builds with Clang `-fsanitize=address,undefined,function` and runs `ctest -R loader_` (item 8); `uv run pytest -q tests/cloader` (with `test_runtime.py`); 3a's spec runs still pass; `python3 tools/check_docs.py` | C ~300 (with the ctest), Python ~370 |
 | 4a | **The handler in C** (Linux glibc x86-64): the registry, installation, the handler and its chain, `broken`, `waboros_guard_nonchaining`, `WABOROS_E_GUARD`; the loader's hooks (step 5 installs and checks, the code area at its mapping, the i32 memories of a guard instance, the check at every entry and after every `dispatch` call); ctest `loader_guard` (`native/tests/loader/test_guard.c`: hand-assembled guard code, each case in a forked child: a trap; foreign faults, sent signals after `SIG_DFL` and `SIG_IGN`; foreign handlers before and after ours; `broken` for `SIG_DFL`, `SIG_IGN` and a declared image; the second copy in both install orders; a fault on another thread; removed entries) and `loader_link_guard` | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures; `cmake -S native -B build/asan-gcc -DCMAKE_C_COMPILER=gcc -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" && cmake --build build/asan-gcc && ctest --test-dir build/asan-gcc -R loader_`: 0 failures (the guard tests set `ASAN_OPTIONS=handle_segv=0`); Clang with `function` in CI | C ~270, ctest ~230 |
 | 4b | **Guard mode end to end**: the engines follow `WABOROS_JIT_BOUNDS` (B9); the shim declares the interpreter's image non-chaining; the corpus in full (B6, Q4); `tests/cloader/test_guard.py` (the Python runtime and the C loader in one process in either install order with nested calls, faulthandler enabled after ours, a broken chain during a host call, a foreign fault as without us); CI job `sljit`: item 3's step-4 loops | implementer, then reviewer | item 3's step-4 part (three modes, both engines, `spec_diff` on the 235 files, the guard run under the GCC sanitizers); `uv run pytest tests/cloader`: 0 failures, item 4 in full; `python3 tools/check_docs.py` | Python ~250 |
-| 5 | GC: heap, records, services, walk, roots, collector driver, `collector_wasm.c`, the switches; the three GC builds; the heap's reservation registered for guard modules, as `instance.py` does | jit-engineer, then reviewer | items 3 (`gc/`, `exceptions/`, switches, walk check) and 6; the GC runtime tests | C ~1 200 |
+| 5a | **The heap without collection**: the structs of `instance.c` that `gc.c` needs move to `internal.h` (no behaviour change); `gc.c`'s heap (reservation, regions committed apart, growth by `heap.room`'s numbers but never collecting: a temporary state, removed by 5b), type-info, exception and function-type records with the tid map, the context's GC words (heap, services, RTTs, `IS_SUBTYPE`), the seven services behind `dispatch`, the allocating constant expressions, exceptions in the heap (status 14 read at once, C2), handles and references at the API (`waboros_rooted`, `_ref_kind`, `_ref_release`, `waboros_exception_payload`), the heap's reservation for guard instances (B3); `collector_wasm.c` and path 1 (C3) for `is_subtype`; the reader keeps the subtype bit, RTTs, thrown tags, the stack-map offset and each segment's type; `tests/cloader/step5.py`, `step5.txt` and `test_step5_files.py` replace step 3's files; the shim's GC values | jit-engineer, then reviewer | `uv run python -m tests.cloader.step5` gives 260 files; for b in guard, explicit and auto, both engines: `WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e $(cat tests/cloader/step5.txt)`: pass 64 229, fail 0, skip 1 233 (walk check on the Python side only, A7); item 3's `spec_diff` on the whole list, guard and explicit, both compilers, both ways: empty; `cmake --build build/native && ctest --test-dir build/native`; `uv run pytest -q tests/cloader`; the GCC `address,undefined` library on the guard list run; `python3 tools/check_docs.py` | C ~850, Python ~200 |
+| 5b | **The walk and the collection**: the walk and its check (`WABOROS_JIT_WALK_CHECK=1` in `dispatch`), roots, the collection through the collector (batches through `ROOTS`, the store lost from `begin` to the write-back), the host values freed, `WABOROS_JIT_GC_STRESS` and `_POISON`, `dispatch` step 7, the lost-store refusals, `waboros_debug_get` (C1); `test_runtime.py`'s GC rows and the exit-record test (A9), adapted as C8 | jit-engineer, then reviewer | item 3's step-5 part in full (the three modes with the walk check, the switches on `gc/` and `exceptions/`: pass 905, `spec_diff`, the GCC sanitizers); `uv run pytest -q tests/cloader`; ctest; `python3 tools/check_docs.py` | C ~550, Python ~450 |
+| 5c | **The three GC builds**: `waboros_engine_set_collector` and its checks (C4), `WABOROS_COLLECTOR_WBO` through `file(READ … HEX)`, `WABOROS_WITH_GC=OFF` (C5, C6), `WABOROS_E_NO_COLLECTOR`, `tests/cloader/collector.py`, the shim's `WABOROS_CLOADER_COLLECTOR` (C11), `test_gc_builds.py`, the tie of `collector_wasm.c` to `collector.wasm`; CI job `cloader` builds and tests the no-GC and embedded-collector builds on Linux x86-64 | jit-engineer, then reviewer | item 6 (step 5c's commands); items 3 and 4 still pass; `python3 tools/check_docs.py` | C ~150, CMake ~50, Python ~120, CI ~40 |
 | 6 | Linux aarch64 (native, QEMU with BTI), mixed stores, `make_files.py`, the committed files, CoreMark (`run_coremark_jit.py` takes a `.wbo`), sanitizers, fuzz job; the `ms_abi` Win64 test | runner + jit-engineer, then reviewer | items 3, 5, 7, 8, 9 on Linux, both architectures | C ~200, Python ~150, CI ~120 |
 | 6.1 | Build sizes | runner | a BENCHMARKS.md section; Open question 1 answered from it | tools ~40 |
 | 7 | macOS x86-64 and arm64 (`os_posix.c`'s Apple parts) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both macOS runners | C ~300, CI ~30 |
@@ -1476,3 +1606,19 @@ When approved and implemented:
   `compiler` where C stops at `flags BOUNDS_GUARD`); the shim checks `waboros_guard_nonchaining`'s result and finds
   the image by `Py_IncRef` or `PyPy_IncRef`. Size: Python +277/-66 with the review fixes (budget about 250).
 * 2026-12-06: Windows (step 8) comes before macOS (step 7) (maintainer); the numbers are kept.
+* 2026-12-06: step 5's plan approved by the maintainer, with amendments C1-C11 (docs only, before any code): C1
+  `waboros_debug_get` (tests only, in `internal.h`, exported from the shared library); C2 the return values of
+  `waboros_exception_payload`, `waboros_rooted` and `waboros_ref_kind`, an i31 as an externref a `REF_I31` handle;
+  C3 path 1 is the engine having a compiler, the collector compiled once per engine through the seam; C4 path 2
+  checked at `waboros_engine_set_collector` (`module_sha256`, exports, import), a bad embedded file fails
+  `waboros_engine_new`; C5 `WABOROS_E_NO_GC_BUILD` after steps 1-6; C6 the handle and payload calls in every
+  build; C7 host function types stay A3's; C8 the runtime-test adaptations; C9 the switches read at engine
+  creation; C10 step 5's list `step5.txt` (every claimed file, 260), no expected-failures file, `spec_diff` on
+  the whole list; C11 `WABOROS_CLOADER_COLLECTOR` and `tests/cloader/collector.py`. Answers: the introspection
+  in `internal.h`; 5a's heap that only grows accepted as an intermediate state; `step3.py`, `step3.txt`,
+  `step3-xfail.txt` and `test_step3_files.py` deleted (in the history), the commands moved to `step5.txt`;
+  `collector.py` as the collector-file writer. Step 5 is split into 5a, 5b and 5c, each followed by an
+  independent reviewer. Base numbers (2026-12-06): the oracle through files on the 260 files passes 64 229 and
+  skips 1 233 in both modes on both compilers (`gc/` and `exceptions/`: 905, also with stress and poison); the C
+  loader on them passes 63 384 and fails 845 (the 779 of the 20 heap files of `gc/` and `exceptions/` and the 66
+  step-3 xfails).
