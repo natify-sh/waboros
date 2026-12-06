@@ -329,23 +329,22 @@ jobs:
       # refusal corpus, the committed files and every spec module's file, in both bounds modes; the guard tests
       - run: uv run pytest -q tests/cloader
         env: { WABOROS_JIT_REQUIRE: "1" }
-      # S0017 item 3, step 4's part (after the spec fetch): both C-loader engines in each bounds mode (`auto`
-      # puts the Python runtime's handler and the C loader's in one process) against step3-xfail.txt; then, in
-      # guard mode, parity both ways with the Python loader through files on the files without an xfail entry
+      # S0017 item 3, step 5's part (C10; after the spec fetch): both C-loader engines on every claimed file
+      # (step5.txt, no expected failures) in each bounds mode (`auto` puts the Python runtime's handler and the
+      # C loader's in one process); then, in guard and explicit mode, parity both ways with the Python loader
+      # through files on the whole list
       - run: |
           for b in guard explicit auto; do for e in cloader-jit-x86_64 cloader-jit-sljit-x86_64; do
-            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e --xfail tests/cloader/step3-xfail.txt $(cat tests/cloader/step3.txt)
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e $(cat tests/cloader/step5.txt)
           done; done
-          files=$(grep -vxF "$(grep -v '^#' tests/cloader/step3-xfail.txt | awk '{print $1}' | sed 's/:.*//; s/\.wast$//' | sort -u)" tests/cloader/step3.txt)
-          for t in jit-x86_64 jit-sljit-x86_64; do
-            WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine $t --json py-guard-$t.json $files
-            uv run python -m tests.spec.run --engine cloader-$t --json c-guard-$t.json $files
-            uv run python tools/spec_diff.py py-guard-$t.json c-guard-$t.json
-            uv run python tools/spec_diff.py c-guard-$t.json py-guard-$t.json
-          done
+          for b in guard explicit; do for t in jit-x86_64 jit-sljit-x86_64; do
+            WABOROS_JIT_BOUNDS=$b WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine $t --json py-$b-$t.json $(cat tests/cloader/step5.txt)
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-$t --json c-$b-$t.json $(cat tests/cloader/step5.txt)
+            uv run python tools/spec_diff.py py-$b-$t.json c-$b-$t.json
+            uv run python tools/spec_diff.py c-$b-$t.json py-$b-$t.json
+          done; done
         env:
           WABOROS_JIT_WALK_CHECK: "1"
-          WABOROS_JIT_BOUNDS: guard
       - run: uv run python -m tests.spec.run --engine jit-x86_64 --in-process --json spec-jit-x86_64.json
       # in-process, the walk check and poison, both bounds modes; parity both ways on the reports
       - run: |

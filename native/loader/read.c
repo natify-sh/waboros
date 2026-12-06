@@ -39,15 +39,6 @@ static const char *const ABSTRACT[12] = {"noexn", "nofunc", "noextern", "none", 
 /* ABOVE[i]: the abstract heap types (bit j = heap -12-j) at or above abstract heap type -12-i */
 static const uint16_t ABOVE[12] = {0x801, 0x012, 0x024, 0x7C8, 0x010, 0x020, 0x040, 0x0C0, 0x1C0,
                                    0x2C0, 0x4C0, 0x800};
-#define H_NOEXN (-12)
-#define H_NOFUNC (-13)
-#define H_NONE (-15)
-#define H_FUNC (-16)
-#define H_EXTERN (-17)
-#define H_ANY (-18)
-#define H_I31 (-20)
-#define H_STRUCT (-21)
-#define H_ARRAY (-22)
 
 /* A value type (internal.h: VT): k is the wasm byte of a number type (or 0x78 i8, 0x77 i16), K_REF
  * for a reference (nullable, heap: an index, or -12 down to -23), K_NULLREF for the type of ref.null. */
@@ -81,7 +72,9 @@ typedef struct Ld {
 	VT *ttype, *gtype;
 	uint8_t *taddr, *maddr, *ikind;
 	int64_t gmax; /* -1: every global */
-	int heap;
+	int heap, subtype;
+	uint32_t nrtts, nthrown;
+	uint64_t rtts_at, thrown_at;
 	uint64_t recs_off;
 	uint32_t nrecs;
 	VT *st;
@@ -1116,11 +1109,16 @@ static void payloads(Ld *L) {
 		L->thunks_at = L->off[S_CONTEXT] + at;
 		nrtt = ids(&r, nt, "rtts", 6, &at);
 		nthrown = ids(&r, L->ntags, "thrown", 0, &at2);
+		L->nrtts = nrtt;
+		L->nthrown = nthrown;
+		L->rtts_at = L->off[S_CONTEXT] + at;
+		L->thrown_at = L->off[S_CONTEXT] + at2;
 		rd_done(&r);
 		if (!heap && (nrtt || nthrown)) rfail(&r, "rtts or thrown tags without the heap");
 		sb_put(L, D_CONTEXT, "\n", 1);
 	}
 	L->heap = heap;
+	L->subtype = sub;
 	/* tables */
 	r = rd(L, S_TABLES);
 	L->gmax = L->nimpg; /* a table's initial value reads imported globals only */
@@ -1204,6 +1202,7 @@ static void payloads(Ld *L) {
 		if (m > 2) rfail(&r, "bad element segment mode");
 		el->mode = (uint8_t)m;
 		rt = vt_read(&r, nt, 1);
+		el->type = rt;
 		sb_f(L, D_SEGS, "elem %llu %s ", U(i), mode[m]);
 		vt_text(L, D_SEGS, rt);
 		if (m == 0) {
@@ -1489,6 +1488,13 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	m->start = L->start;
 	m->data_start = L->data_start;
 	m->heap = (uint8_t)L->heap;
+	m->subtype = (uint8_t)L->subtype;
+	m->nrtts = L->nrtts;
+	m->nthrown = L->nthrown;
+	m->rtts_at = L->rtts_at;
+	m->thrown_at = L->thrown_at;
+	m->smaps_at = L->off[S_STACKMAPS];
+	m->smaps_n = L->size[S_STACKMAPS];
 	m->flags = L->flags;
 	m->traps_at = L->traps_at;
 	m->ntraps = L->ntraps;
@@ -1579,6 +1585,7 @@ void waboros_engine_free(waboros_engine *g) {
 	free(g->copies);
 	free(g->keys);
 	free(g->supers);
+	if (g->collector) waboros_module_unref(g->collector); /* its stores are gone: the last user */
 #ifdef WABOROS_RUNTIME
 	os_lock_free(g->lock);
 #endif

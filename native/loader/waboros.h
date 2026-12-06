@@ -1,5 +1,5 @@
 /* waboros C reference loader (S0017): the internal C API. Step 1: the reader; step 2: stores,
- * instantiation, calls (Linux); step 3a: linking, the libcalls, references at the API. Decision 1: a test tool; no stability
+ * instantiation, calls (Linux); step 3a: linking, the libcalls, references at the API; step 5: GC. Decision 1: a test tool; no stability
  * promise. */
 #ifndef WABOROS_H
 #define WABOROS_H
@@ -110,6 +110,18 @@ int waboros_memory_grow(waboros_store *, const waboros_extern *, uint64_t delta,
 int waboros_table_grow(waboros_store *, const waboros_extern *, uint64_t delta, uint64_t init, uint64_t *old,
                        waboros_error *);
 int waboros_memory_data(waboros_store *, const waboros_extern *, uint8_t **base, uint64_t *size);
+
+/* ---------------------------------------------------------------- GC references and exceptions (step 5) */
+/* A struct, an array or an exception reaching the host (results, globals, a host import's
+ * arguments, an exception's payload), and an i31 seen as an externref, is a handle n << 2 (n from 1):
+ * one per object, kept until released (S0017 Decision 11); its slot is then reused, lowest first. */
+enum { WABOROS_REF_STRUCT, WABOROS_REF_ARRAY, WABOROS_REF_I31, WABOROS_REF_EXN };
+uint64_t waboros_rooted(waboros_store *, uint64_t handle);        /* its object's current word; 0: none */
+int waboros_ref_kind(waboros_store *, uint64_t handle);           /* WABOROS_REF_*; -1: none */
+void waboros_ref_release(waboros_store *, uint64_t handle);       /* an unknown handle: no effect */
+/* After WABOROS_E_EXCEPTION (`tag`, `npayload` in the error): the payload's slots, kept until the
+ * next waboros_call; WABOROS_E_ARG with none kept or n < npayload (C2). */
+int waboros_exception_payload(waboros_store *, uint64_t *slots, size_t n);
 
 /* ---------------------------------------------------------------- the guard handler (step 4a) */
 /* Process-wide: the image holding `addr` never chains, so its handler above ours breaks the chain

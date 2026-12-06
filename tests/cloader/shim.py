@@ -23,8 +23,9 @@ from waboros.targets.jit.common import guard
 
 NAME = "libwaboros_loader_shared.so"
 OK, NOT_OURS, REFUSED, NEEDS_COMPILER, E_INTERNAL = 0, 1, 2, 3, 16
-E_LINK, E_TYPE, E_ARG, E_THREAD, E_TRAP, E_INTERRUPT = 6, 7, 8, 9, 10, 11
-E_HOST, E_RESOURCE, E_GUARD = 13, 15, 17
+E_NO_COLLECTOR, E_LINK, E_TYPE, E_ARG, E_THREAD, E_TRAP, E_INTERRUPT = 5, 6, 7, 8, 9, 10, 11
+E_EXCEPTION, E_HOST, E_LOST, E_RESOURCE, E_GUARD = 12, 13, 14, 15, 17
+REF_KINDS = ("struct", "array", "i31", "exn")  # WABOROS_REF_* (S0017 step 5)
 EXTERN_FUNC, EXTERN_TABLE, EXTERN_MEMORY, EXTERN_GLOBAL, EXTERN_TAG = range(5)
 
 
@@ -123,6 +124,11 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_table_grow.argtypes = [vp, xp, ctypes.c_uint64, ctypes.c_uint64, u64p, ep]
     lib.waboros_memory_data.argtypes = [vp, xp, ctypes.POINTER(ctypes.c_void_p), u64p]
     lib.waboros_guard_nonchaining.argtypes = [vp, ctypes.c_char_p]
+    lib.waboros_rooted.argtypes = [vp, ctypes.c_uint64]
+    lib.waboros_rooted.restype = ctypes.c_uint64
+    lib.waboros_ref_kind.argtypes = [vp, ctypes.c_uint64]
+    lib.waboros_ref_release.argtypes = [vp, ctypes.c_uint64]
+    lib.waboros_exception_payload.argtypes = [vp, u64p, ctypes.c_size_t]
     # the interpreter's image never chains (faulthandler, the `signal` module): its handler above
     # the C loader's breaks the chain, with Python's reason (S0017 "The guard handler"; `_broken`
     # finds the image the same way, `guard._image_finder`)
@@ -263,6 +269,7 @@ class CError(Exception):
 
     def __init__(self, err: _Error) -> None:
         self.code, self.trap = err.code, err.trap
+        self.tag, self.npayload = err.tag, err.npayload  # WABOROS_E_EXCEPTION
         self.msg = err.msg.decode(errors="replace")
         super().__init__(f"C loader status {self.code}: {self.msg}")
 
@@ -386,6 +393,24 @@ class Store:
     def extern_host(self, word: int) -> int | None:
         """The key of a live host word, else None."""
         return self.lib.waboros_extern_host(self.st, word)
+
+    def ref_kind(self, handle: int) -> str | None:
+        """A handle's kind (`REF_KINDS`), None for no live handle."""
+        k = self.lib.waboros_ref_kind(self.st, handle)
+        return REF_KINDS[k] if 0 <= k < len(REF_KINDS) else None
+
+    def rooted(self, handle: int) -> int:
+        return self.lib.waboros_rooted(self.st, handle)
+
+    def release(self, handle: int) -> None:
+        self.lib.waboros_ref_release(self.st, handle)
+
+    def payload(self, n: int) -> list[int]:
+        """The slots of the last failing entry's exception (`npayload` of its error)."""
+        slots = (ctypes.c_uint64 * max(n, 1))()
+        if self.lib.waboros_exception_payload(self.st, slots, n) != OK:
+            raise RuntimeError("no exception payload kept")
+        return list(slots[:n])
 
     def interrupt(self) -> None:
         self.lib.waboros_store_interrupt(self.st)

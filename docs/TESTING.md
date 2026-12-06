@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # Testing
@@ -140,12 +140,15 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   (`tests/cloader/engine.py`, registered by `tests.spec.run` when the loader library is built): the Python
   compiler writes a fat file in the mode `WABOROS_JIT_BOUNDS` gives (since step 4b; `auto` installs the
   Python runtime's handler beside the C loader's), the C loader loads, links (imports resolved by name in the
-  shim, checked in C), instantiates and calls it in-process. `tests/cloader/step3.txt`
-  (`python -m tests.cloader.step3`: the claimed files without the `gc/` and `exceptions/` ones that have a
-  module needing the heap) runs with `--xfail tests/cloader/step3-xfail.txt` on both engines;
-  `test_step3_files.py` checks that every expected failure is step-5 work (a heap module, or a command
-  following one in its file), never a crash. `spec_diff` against the Python loader through files
-  (`WABOROS_JIT_ARTIFACT=1`) is empty on the files without an xfail entry.
+  shim, checked in C), instantiates and calls it in-process. Since step 5a, `tests/cloader/step5.txt`
+  (`python -m tests.cloader.step5`: every claimed file of `jit-x86_64`, `gc/` and `exceptions/` included)
+  runs on both engines with no expected-failures file (`test_step5_files.py` checks the list), and
+  `spec_diff` against the Python loader through files (`WABOROS_JIT_ARTIFACT=1`) is empty on the whole list;
+  steps 3 and 4 used `step3.txt` with `step3-xfail.txt`, deleted by 5a. A struct, an array or an exception
+  the C loader returns is a handle, which the engine turns into an `OpaqueRef` of its kind and releases;
+  `test_gc_refs.py` checks the handles (one per object, kinds, types, release), an exception's payload and
+  the refusal of a heap module without a compiler or a collector; `test_collector_bytes.py` ties
+  `native/loader/collector_wasm.c` to `collector.wasm`.
   `test_entry_bytes.py` ties `native/loader/entry.c` to `entry.py`; `test_store.py` checks the one-thread
   rule, deep recursion (trap 5 on the main thread and a 256 KiB thread) and `waboros_store_interrupt`;
   ctest `loader_entry` runs `entry` and `sp_stub` on hand-assembled C entries.
@@ -158,7 +161,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   import's own function and `env`, masked results, the record, thunk, `return_call` and libcall paths, host
   statuses 3, 11, 14, a private one and 13 with and without a text, a type that is not exactly the import's,
   a nested call, an interrupt). Sanitizers (item 8): here, GCC `address,undefined` builds `build/asan`, runs
-  `ctest -R loader_` and, with GCC's runtimes preloaded, the step-3 list through the shim (LESSONS 171); CI's
+  `ctest -R loader_` and, with GCC's runtimes preloaded, the step-3 (now step-5) list through the shim (LESSONS 171); CI's
   `sljit` job installs Clang's sanitizer runtime and runs `ctest -R loader_` with `address,undefined,function`.
   S0017 step 4a (Linux glibc x86-64, registered only where the handler is built): ctest `loader_guard`
   (`native/tests/loader/test_guard.c`) runs the C guard handler on hand-assembled guard code, each case in a
@@ -171,9 +174,9 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   siginfo). ctest `loader_link_guard` runs `loader_link` on the committed guard host file. Both need
   `ASAN_OPTIONS=handle_segv=0` under the sanitizers (their ctest `ENVIRONMENT`; else ASan is the previous
   handler and reports the foreign faults itself, LESSONS 173).
-  S0017 step 4b: `step3.txt` runs on both engines in guard, explicit and `auto` mode, and in guard mode
-  `spec_diff` against the Python loader through files is empty both ways on the 235 files without an xfail
-  entry (CI job `sljit`). `tests/cloader/test_guard.py` puts the C loader's handler beside the Python
+  S0017 step 4b: the list (now `step5.txt`) runs on both engines in guard, explicit and `auto` mode, and
+  `spec_diff` against the Python loader through files is empty both ways (CI job `sljit`, guard and
+  explicit since step 5a). `tests/cloader/test_guard.py` puts the C loader's handler beside the Python
   runtime's in a child interpreter: both install orders with nested calls across them, faulthandler enabled
   after the C install (`WABOROS_E_GUARD` with Python's reason, the shim having declared the interpreter's
   image), `SIG_DFL` set in a host function (that call 13, the next `WABOROS_E_GUARD`), and foreign faults

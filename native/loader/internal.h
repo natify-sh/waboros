@@ -71,10 +71,12 @@ struct waboros_engine {
 	uint64_t *supers;    /* per id: its declared supertype's id, 0 for none (func_subtype) */
 	size_t nkeys, capkeys;
 	uint64_t next_tag;
+	waboros_module *collector; /* collector.wasm compiled through the seam (path 1) or supplied (5c) */
 };
 typedef struct {
 	uint8_t mode, items; /* mode 0 active, 1 passive, 2 declarative; items 0 indices, 1 exprs */
 	uint32_t table, n;
+	VT type;                   /* the segment's element type (roots, 5b) */
 	uint64_t off_at, items_at; /* file offsets: the offset expression, the first item */
 } Elem;
 typedef struct {
@@ -107,6 +109,9 @@ struct waboros_module {
 	Data *datas;
 	uint8_t heap;
 	uint32_t flags;             /* the header's: bit 0 BOUNDS_GUARD */
+	uint8_t subtype;            /* .waboros.context: the code calls IS_SUBTYPE */
+	uint32_t nrtts, nthrown;    /* .waboros.context: RTT types, thrown tags (u32 lists at rtts_at, thrown_at) */
+	uint64_t rtts_at, thrown_at, smaps_at, smaps_n; /* file offsets; the stack-map payload (the walk, 5b) */
 	uint64_t traps_at, ntraps; /* the fault map: ntraps u32 pairs at b + traps_at */
 	/* the code, mapped at the first instantiation; freed with the last user */
 	uint8_t *code;
@@ -120,9 +125,144 @@ void waboros_cpy(char *dst, size_t cap, const char *s);
 void waboros_module_unref(waboros_module *m); /* under the engine lock */
 int waboros_heap_sub(const Ty *ta, const uint8_t *ka, int32_t a, const Ty *tb, const uint8_t *kb, int32_t b);
 
+/* ---------------------------------------------------------------- stores and instances (instance.c, gc.c) */
+/* A memory or a table is shared by the instances that import it: a grow rewrites the words of
+ * every context bound to it (`Memory.users`, `Table.users`). Its defining instance owns it. */
+typedef struct {
+	waboros_instance *in;
+	uint32_t word;
+} User;
+typedef struct {
+	User *u;
+	size_t n, cap;
+} Users;
+typedef struct {
+	uint8_t *base;
+	uint64_t res, pages, max, declared; /* declared: the type's maximum (import checks), if has_max */
+	uint8_t a64, has_max;
+	int64_t gslot; /* the reservation's guard registry slot + 1; 0: none */
+	Users users;
+} Mem;
+typedef struct {
+	uint64_t *buf;
+	uint64_t size, cap, max, declared, mask;
+	uint8_t has_max;
+	uint8_t refs; /* any-, extern- or exn-hierarchy elements: roots of a collection (5b) */
+	Users users;
+} Tab;
+typedef struct { /* a function import's origin: a defined function of another instance, or (in
+                   NULL) host function f of the store */
+	waboros_instance *in;
+	uint32_t f;
+} Fn;
+typedef struct { /* a host function (waboros_host_func): its type as value types, params first */
+	waboros_host_fn fn;
+	void *env;
+	uint32_t np, nr;
+	VT *v;
+} Host;
+
+struct waboros_store {
+	waboros_engine *eng;
+	os_mutex *lock;  /* the instance array against waboros_store_interrupt; clearing the words */
+	uint64_t max_wasm_stack;
+	uint8_t *vstack; /* the value stack (committed) */
+	uint64_t vbytes, vtop, vsp, nlimit;
+	uint32_t active, depth;
+	uint64_t owner; /* under the engine lock */
+	int has_owner, entered;
+	uint64_t exit[3], exn; /* the exit record {sp, pc, frame}; the pending-exception word */
+	int bounds_read, bounds_ok;
+	int guard; /* guard-mode code in the store: the chain is checked at every entry (`StoreState.guard`) */
+	uint64_t stack_lo;
+	waboros_instance **inst;
+	size_t ninst, capinst;
+	void **hosts; /* host values: word (h << 2) | 2 is hosts[h - 1] (`_host_word`) */
+	size_t nhosts, caphosts;
+	Host *hfn; /* host functions: extern {FUNC, i, NULL} is hfn[i] */
+	size_t nhfn, caphfn;
+	char msg[200]; /* the text of the last status 13 */
+	/* GC (gc.c, S0017 step 5): the heap, made with the first instance that needs it; the collector
+	 * instance, never in `inst`; the handle table (handle n is hw[n - 1], hk its WABOROS_REF_*,
+	 * hw 0: free, reused lowest first); the payload of the last failing entry's exception */
+	struct Heap *heap;
+	waboros_instance *coll;
+	uint64_t *hw;
+	uint8_t *hk;
+	size_t nh, caph;
+	uint32_t *hmap; /* word -> handle (open addressing, gc.c); hcap a power of two */
+	size_t hcap;
+	size_t *hfree;  /* the free slots, a min-heap of nfree */
+	size_t nfree;
+	uint64_t *pay;
+	size_t npay, cappay;
+	int has_pay;
+};
+
+struct waboros_instance {
+	waboros_store *store;
+	waboros_module *mod;
+	Mem **mems; /* imports first; owned from nmimp on */
+	Tab **tabs;
+	uint64_t **gaddr;
+	Fn *fimp;
+	uint64_t **items, *nitems; /* each element segment's items (`self.elems`); dropped: 0 */
+	uint8_t *ddrop;            /* a data segment dropped (`self.datas[i] = b""`) */
+	uint32_t w_tab, w_glob, w_imp, w_lib, w_sig, w_rec, w_tag, w_svc, w_rtt, w_sub, nwords; /* w_svc: 0 without the heap */
+	uint64_t ctx[]; /* the context, last: dispatch finds its instance by offsetof */
+};
+
+typedef struct {
+	uint64_t lo, hi;
+} V;
+#define WB_MSG(s, t) waboros_cpy((s)->msg, sizeof (s)->msg, (t))
+/* instance.c, shared with gc.c */
+void waboros_mem_words(Mem *me);
+int waboros_users_add(Users *u, waboros_instance *in, uint32_t word);
+uint64_t waboros_type_id(waboros_module *m, uint32_t ti); /* 0: out of memory */
+int waboros_top(const waboros_module *m, int32_t heap);   /* the hierarchy: H_FUNC, H_EXTERN, H_EXN or H_ANY */
+int waboros_inst_make(waboros_store *s, waboros_module *m, const waboros_extern *im, int hidden,
+                      waboros_instance **out, waboros_error *e);
+uint32_t waboros_func_offset(const waboros_module *m, uint32_t f);
+enum { H_NOEXN = -12, H_NOFUNC = -13, H_NOEXTERN = -14, H_NONE = -15, H_FUNC = -16, H_EXTERN = -17, H_ANY = -18,
+       H_EQ = -19, H_I31 = -20, H_STRUCT = -21, H_ARRAY = -22, H_EXN = -23 };
+
+/* ---------------------------------------------------------------- the GC heap (gc.c, S0017 step 5) */
+typedef struct {
+	uint8_t exn, key[32];
+	uint32_t off;
+} GcRec;
+typedef struct Heap {
+	Mem *mem;                     /* the hidden i32 memory (4 GiB + 32 MiB reserved, never moves) */
+	uint64_t types, cap, lo, end; /* the type area's next byte; both halves; the active space [lo, end) */
+	int tid_map;                  /* [TID_MAP, OBJ) committed */
+	GcRec *recs;                  /* type-info records by (exn, canonical key) */
+	size_t nrecs, caprecs;
+	uint32_t *rmap;               /* (exn, key) -> record index + 1 (open addressing, gc.c) */
+	size_t rcap;
+	uint32_t *objs;               /* the object records' offsets, rising (written in that order) */
+	size_t nobjs, capobjs;
+} Heap;
+extern const uint8_t waboros_collector_wasm[]; /* collector_wasm.c */
+extern const size_t waboros_collector_wasm_n;
+int gc_heap_new(waboros_store *s, waboros_error *e);
+void gc_heap_free(waboros_store *s);
+/* JitInstance.__init__'s GC part: RTT words, exception records, function-type records, IS_SUBTYPE */
+int gc_instance(waboros_instance *in, waboros_error *e);
+/* constant-expression allocations (never collect): struct.new(_default), array.new(_default, _fixed);
+ * `a` the operands (n of them), the object in `out`; a status: 0, a trap (e->trap) or an error */
+int gc_cexpr(waboros_instance *in, uint32_t op, uint32_t ti, const V *a, uint32_t n, uint64_t *out, waboros_error *e);
+int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a); /* the GC group's service j */
+int gc_uncaught(waboros_store *s, waboros_error *e);                 /* status 14 at an entry */
+/* a word -> its API form (0, a handle, or as it is); -1 not a reference of the store, -2 no memory */
+int gc_to_api(waboros_store *s, int hier, uint64_t w, uint64_t *v);
+/* handle `v` for heap type `heap` of `m` (hierarchy any, extern or exn) -> its word: 1; 0: no match;
+ * -1: the type's record could not be written (out of memory, the type area exhausted) */
+int gc_from_handle(waboros_store *s, const waboros_module *m, int32_t heap, uint64_t v, uint64_t *w);
+
 /* ---------------------------------------------------------------- the context (ARTIFACT.md part 3) */
 enum { W_TRAP_CODE = 1, W_INTERRUPT = 2, W_VSTACK_LIMIT = 5, W_NSTACK_LIMIT = 6, W_HOST_ERROR = 7,
        W_HOST_BRIDGE = 8, W_TAIL_SWITCH = 9, W_EXCEPTION = 10, W_EXIT_RECORD = 14, W_FIRST_VAR = 16,
-       LIBCALLS = 6, LIBCALL_WORDS = 10, RECORD = 3 };
+       LIBCALLS = 6, LIBCALL_WORDS = 10, RECORD = 3, GC_SERVICES = 8 };
 
 #endif

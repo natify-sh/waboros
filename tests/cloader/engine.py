@@ -9,7 +9,9 @@ fault handler too, so such a run has two handlers in the process; `guard` instal
 loader's. Imports are other instances' exports, resolved here by
 name from the runner's registry (`spectest` is its module, S0017 A1) and checked by the C loader;
 the spec suite has no host functions (`test_runtime.py` has them). References: null, the funcrefs
-the C loader returns, and host values (`ExternRef`, `HostRef`) as host words."""
+the C loader returns, and host values (`ExternRef`, `HostRef`) as host words; a struct, an array or
+an exception the C loader returns is a handle (S0017 step 5), seen as an `OpaqueRef` of its kind and
+released at once."""
 
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
@@ -38,7 +40,7 @@ from waboros.targets.jit.common import artifact as A
 
 V128 = 0x7B
 M32, M64 = (1 << 32) - 1, (1 << 64) - 1
-GC_REFS = "cloader: GC references at the API (S0017 step 5)"
+GC_REFS = "cloader: a reference the shim cannot express (the spec suite passes none)"
 KINDS = {"func": shim.EXTERN_FUNC, "table": shim.EXTERN_TABLE, "mem": shim.EXTERN_MEMORY}
 KINDS |= {"global": shim.EXTERN_GLOBAL, "tag": shim.EXTERN_TAG}
 
@@ -83,9 +85,13 @@ def _from_raw(store: shim.Store, mod: Any, t: Any, w: list[int]) -> Value:
         key = store.extern_host(r) if h in (ANY, EXTERN) else None
         if key is not None:  # a host value: itself; seen as an anyref, the runner's HostRef
             return ExternRef(key - 1) if h == EXTERN else HostRef(key - 1)
-        if r & 1 and h in (ANY, EXTERN):  # an i31 (seen as an externref: opaque, as Python)
-            return OpaqueRef("i31" if h == ANY else "extern")
-        raise NotImplementedError(GC_REFS)
+        if r & 1 and h == ANY:  # an i31 of the any hierarchy: its word
+            return OpaqueRef("i31")
+        kind = store.ref_kind(r)  # a handle (S0017 step 5): its kind, then released at once
+        if kind is None:
+            raise NotImplementedError(GC_REFS)
+        store.release(r)
+        return OpaqueRef("extern" if h == EXTERN else kind)
     if t == V128:
         return w[0] | w[1] << 64
     if t in (I32, I64):
@@ -98,6 +104,8 @@ def _from_raw(store: shim.Store, mod: Any, t: Any, w: list[int]) -> Value:
 def _error(e: shim.CError) -> Exception:
     if e.code == shim.E_TRAP:
         return Trap(TrapCode[base.TrapCode(e.trap).name], e.msg)
+    if e.code == shim.E_EXCEPTION:
+        return Trap(TrapCode.UNCAUGHT_EXCEPTION, e.msg)
     if e.code == shim.E_LINK:
         return LinkError(e.msg)
     if e.code == shim.E_RESOURCE:

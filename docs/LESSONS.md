@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # Lessons
@@ -1388,3 +1388,11 @@ What went wrong or surprised us while building the PoC, so it is not found again
     139). Rule: run guard-mode tests under the sanitizers with `ASAN_OPTIONS=handle_segv=0` (and
     `UBSAN_OPTIONS=handle_segv=0`); ctest sets it as the test's `ENVIRONMENT` (S0017 item 8).
     Found: S0017 step 4a, 2026-12-05.
+174. **An edit of `native/CMakeLists.txt` makes `tests/sljit` refuse a library that is up to date.**
+    `tests/sljit` refuses `libwaboros_sljit.so` when any of its sources, `native/CMakeLists.txt`
+    among them, is newer than the library. Adding `gc.c` to the loader's source list changed nothing
+    in the sljit target, so `cmake --build build/native` did not relink it, and every spec run
+    stopped with "older than native/CMakeLists.txt: rebuild it", which a rebuild does not cure.
+    Rule: after a CMake edit that leaves the sljit target alone, touch the library (or reconfigure
+    and relink it) before a run; the check compares mtimes, not what the build would do. Found: S0017
+    step 5a, 2026-12-06.

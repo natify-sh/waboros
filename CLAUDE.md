@@ -158,8 +158,8 @@ uv run python tools/run_corpus.py          # corpus of real C libraries against 
 uv run python tools/no_exec.py -- <cmd>    # run <cmd> with executable memory forbidden (Linux >= 6.3, MDWE)
 cmake -S native -B build/native && cmake --build build/native && ctest --test-dir build/native   # native/: sljit (git submodule) + ctest (S0016)
 uv run python -m tests.spec.run --engine jit-sljit-x86_64   # the development target over sljit (needs build/native; S0016)
-uv run python -m tests.spec.run --engine cloader-jit-x86_64 --xfail tests/cloader/step3-xfail.txt $(cat tests/cloader/step3.txt)   # the C loader through the shim (S0017 step 3a; also cloader-jit-sljit-x86_64)
-WABOROS_JIT_BOUNDS=guard uv run python -m tests.spec.run --engine cloader-jit-x86_64 --xfail tests/cloader/step3-xfail.txt $(cat tests/cloader/step3.txt)   # the same with the C guard handler (S0017 step 4; also explicit, and auto: two handlers in one process)
+uv run python -m tests.spec.run --engine cloader-jit-x86_64 $(cat tests/cloader/step5.txt)   # the C loader through the shim, every claimed file (S0017 step 5; also cloader-jit-sljit-x86_64)
+WABOROS_JIT_BOUNDS=guard uv run python -m tests.spec.run --engine cloader-jit-x86_64 $(cat tests/cloader/step5.txt)   # the same with the C guard handler (S0017 step 4; also explicit, and auto: two handlers in one process)
 ```
 
 PoC (for comparisons):
