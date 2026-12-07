@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # Testing
@@ -149,6 +149,14 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   `test_gc_refs.py` checks the handles (one per object, kinds, types, release), an exception's payload and
   the refusal of a heap module without a compiler or a collector; `test_collector_bytes.py` ties
   `native/loader/collector_wasm.c` to `collector.wasm`.
+  S0017 step 5b: the C loader reads `WABOROS_JIT_WALK_CHECK`, `WABOROS_JIT_GC_STRESS` and
+  `WABOROS_JIT_GC_POISON` at engine creation (C9), so the switches of a spec run reach both loaders; the
+  list runs with the walk check on in every mode, and `gc/` and `exceptions/` also under stress and poison
+  in guard and explicit mode (CI job `sljit`). `test_runtime.py` adds the GC scenarios of `tests/jit`
+  (`test_gc_collect.py`, `test_gc_roots.py`, `test_gc_nested.py`, `test_exit_record.py`'s exit-record test,
+  A9) with the WAT of those files, adapted as S0017 C8: no Python patching (the collector is the nested
+  entry under stress; instances never leave a store), the counts read with `waboros_debug_get` (tests only,
+  `internal.h`): collections, ROOTS batches and words, the heap's halves and the exit record.
   `test_entry_bytes.py` ties `native/loader/entry.c` to `entry.py`; `test_store.py` checks the one-thread
   rule, deep recursion (trap 5 on the main thread and a 256 KiB thread) and `waboros_store_interrupt`;
   ctest `loader_entry` runs `entry` and `sp_stub` on hand-assembled C entries.

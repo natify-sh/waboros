@@ -3,8 +3,10 @@
  * needs it, after its declared memories; type-info records, the tid map and the objects in regions
  * committed apart (D69); the seven services behind `dispatch`; exceptions in the heap (D63); the
  * handle table that gives the host one handle per object. Offsets are ARTIFACT.md part 3's and
- * collector.wat's. Step 5a: the heap only grows (no collection until 5b). */
+ * collector.wat's. Step 5b: the walk (walk.py), the roots and a collection through the collector
+ * module (collect.py), the host values freed after it, the test switches. */
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,6 +31,7 @@
 #define S_HOST 13
 #define NOMEM "GC heap out of memory"
 #define EXHAUSTED "GC type area exhausted"
+#define POISON 0xA5
 
 static int fail(waboros_error *e, int code, const char *msg) {
 	e->code = code;
@@ -137,6 +140,7 @@ static int rgrow(Heap *h) { /* room for one more record: at most half full */
 static int commit(Heap *h, uint64_t at, uint64_t end) {
 	end = (end + PAGE - 1) / PAGE * PAGE;
 	if (end > at && os_commit(h->mem->base + at, end - at)) return -1;
+	if (!at && end > h->low) h->low = end;
 	if (end > h->mem->pages * PAGE) {
 		h->mem->pages = end / PAGE;
 		waboros_mem_words(h->mem);
@@ -156,6 +160,7 @@ int gc_heap_new(waboros_store *s, waboros_error *e) {
 	me->res = RESERVATION;
 	me->pages = 1; /* the header page: null, the cursor and the limit */
 	h->mem = me;
+	h->low = PAGE;
 	h->types = TYPES;
 	h->lo = h->end = OBJ;
 	wr32(h, CURSOR, (uint32_t)OBJ); /* empty: the first allocation commits the first chunk */
@@ -283,8 +288,10 @@ static int64_t rtt(waboros_store *s, waboros_module *m, uint32_t ti, int exn, co
 	return (int64_t)off;
 }
 
-/* heap._grow: move the boundary up so r bytes fit past the cursor in the lower half; objects stay */
-static int grow(Heap *h, uint64_t r) {
+/* heap._grow: move the boundary up so r bytes fit past the cursor in the lower half; objects stay
+ * where they are (lo too); new object space poisoned under the switch */
+static int grow(waboros_store *s, uint64_t r) {
+	Heap *h = s->heap;
 	uint64_t cur = rd32(h, CURSOR), cap = 2 * h->cap, old = OBJ + h->cap;
 	if (cap < 2 * S0) cap = 2 * S0;
 	if (cap < 4 * (cur - h->lo + r)) cap = 4 * (cur - h->lo + r);
@@ -292,30 +299,51 @@ static int grow(Heap *h, uint64_t r) {
 	cap = (cap + HALVES - 1) / HALVES * HALVES;
 	if (cap > CAP_MAX) cap = CAP_MAX;
 	if (cur + r > OBJ + cap / 2 || commit(h, old, OBJ + cap)) return -1;
+	if (s->eng->gc_poison && OBJ + cap > old) memset(h->mem->base + old, POISON, (size_t)(OBJ + cap - old));
 	h->cap = cap;
 	h->end = OBJ + cap / 2;
 	return 0;
 }
 
-/* heap.room: room for r bytes past the cursor. Step 5a: the heap only grows (no collection until
- * 5b), for a service as for instantiation. */
-static int room(Heap *h, uint64_t r) {
+static int32_t collect(waboros_store *s, const char **msg);
+
+/* heap.room: room for r bytes past the cursor, or a status (13 with *msg, or a trap): ALLOC's
+ * retry never spins (B7). `may`: a service asks (it may collect, D1); else (instantiation, constant
+ * expressions) the heap only grows. The first allocation grows (D2); after a collection that leaves
+ * more than half live, the heap grows, collecting first when the upper half is active (D3). */
+static int32_t room(waboros_store *s, int may, uint64_t r, const char **msg) {
+	Heap *h = s->heap;
 	uint64_t cur;
-	if (!h->cap || rd32(h, CURSOR) + r > h->end)
-		if (grow(h, r)) return -1;
+	int32_t st;
+	*msg = NOMEM;
+	if (!h->cap) {
+		if (grow(s, r)) return S_HOST;
+	} else if (may && (s->eng->gc_stress || rd32(h, CURSOR) + r > h->end)) {
+		if ((st = collect(s, msg)) != 0) return st;
+		if (2 * (rd32(h, CURSOR) - h->lo + r) > h->cap / 2) {
+			if (h->end > OBJ + h->cap / 2 && (st = collect(s, msg)) != 0) return st;
+			*msg = NOMEM;
+			if (grow(s, r)) return S_HOST;
+		}
+	} else if (rd32(h, CURSOR) + r > h->end) {
+		if (grow(s, r)) return S_HOST;
+	}
+	*msg = NOMEM;
 	cur = rd32(h, CURSOR);
-	if (cur + r > h->end) return -1;
-	wr32(h, LIMIT, (uint32_t)h->end);
+	if (cur + r > h->end) return S_HOST;
+	wr32(h, LIMIT, (uint32_t)(s->eng->gc_stress ? cur + r : h->end)); /* stress: the next one is slow */
 	return 0;
 }
 
-/* heap.alloc: the offset of `size` new bytes (a multiple of 8), 0 when they do not fit */
-static uint64_t alloc(Heap *h, uint64_t size) {
-	uint64_t cur;
-	if (rd32(h, CURSOR) + size > rd32(h, LIMIT) && room(h, size)) return 0;
-	cur = rd32(h, CURSOR);
-	wr32(h, CURSOR, (uint32_t)(cur + size));
-	return cur;
+/* heap.alloc: `size` new bytes (a multiple of 8) at *o, as the code's fast path bumps them; a
+ * status when they do not fit (`may`: room may collect) */
+static int32_t alloc(waboros_store *s, int may, uint64_t size, uint64_t *o, const char **msg) {
+	Heap *h = s->heap;
+	int32_t st;
+	if (rd32(h, CURSOR) + size > rd32(h, LIMIT) && (st = room(s, may, size, msg)) != 0) return st;
+	*o = rd32(h, CURSOR); /* after a collection: in the new space */
+	wr32(h, CURSOR, (uint32_t)(*o + size));
+	return 0;
 }
 
 /* n elements of es bytes from `at`, each v: one written, then doubled */
@@ -330,8 +358,10 @@ static void fill(Heap *h, uint64_t at, uint32_t es, V v, uint64_t n) {
 }
 
 /* heap.new_array with nothing written (the caller writes the elements): the object, or 0 with a
- * status in *st (18 past Wasmtime's bound, 13 out of memory, msg set) */
-static uint64_t new_array(waboros_store *s, waboros_module *m, uint32_t ti, uint64_t n, int32_t *st, const char **msg) {
+ * status in *st (18 past Wasmtime's bound, 13 with msg, a trap of a collection); `may`: a service's
+ * allocation, which may collect */
+static uint64_t new_array(waboros_store *s, int may, waboros_module *m, uint32_t ti, uint64_t n, int32_t *st,
+                          const char **msg) {
 	Heap *h = s->heap;
 	VT et = m->ty[ti].v[0];
 	uint64_t es = storage(m, et), o;
@@ -346,8 +376,7 @@ static uint64_t new_array(waboros_store *s, waboros_module *m, uint32_t ti, uint
 	 * anything that may collect (5b), so no object exists without its header; when both fail, the
 	 * error reported is the record's ("GC type area exhausted"), not Python's "out of memory" */
 	if ((rec = rtt(s, m, ti, 0, msg)) < 0) return 0;
-	*msg = NOMEM;
-	if (!(o = alloc(h, (ARRAY_DATA + n * es + 7) / 8 * 8))) return 0;
+	if ((*st = alloc(s, may, (ARRAY_DATA + n * es + 7) / 8 * 8, &o, msg)) != 0) return 0;
 	wr32(h, o, (uint32_t)rec);
 	wr32(h, o + 4, 0);
 	wr32(h, o + ARRAY_LEN, (uint32_t)n);
@@ -449,7 +478,7 @@ int gc_cexpr(waboros_instance *in, uint32_t op, uint32_t ti, const V *a, uint32_
 		/* as heap.new_struct: when the record fails after the allocation, the object stays below the
 		 * cursor with no header (instantiation fails; the space is garbage). Nothing walks the heap
 		 * linearly: 5b's verification starts from the roots, never from OBJ. */
-		if (!(o = alloc(h, size)) || (rec = rtt(s, m, ti, 0, &msg)) < 0) {
+		if (alloc(s, 0, size, &o, &msg) || (rec = rtt(s, m, ti, 0, &msg)) < 0) {
 			free(offs);
 			return fail(e, WABOROS_E_RESOURCE, msg);
 		}
@@ -464,7 +493,7 @@ int gc_cexpr(waboros_instance *in, uint32_t op, uint32_t ti, const V *a, uint32_
 		uint32_t es = storage(m, t->v[0]);
 		uint64_t cnt = op == 0xFB08 ? n : a[n - 1].lo & 0xFFFFFFFFu;
 		V z = {0, 0};
-		if (!(o = new_array(s, m, ti, cnt, &st, &msg))) {
+		if (!(o = new_array(s, 0, m, ti, cnt, &st, &msg))) {
 			if (st == 18) {
 				e->trap = 18;
 				return fail(e, WABOROS_E_TRAP, msg);
@@ -499,8 +528,8 @@ int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a) {
 	uint64_t r, es = 0, ti, seg, len;
 	const uint8_t *data;
 	if (j == 0) { /* ALLOC [bytes]: room past the cursor; the code bumps it when it retries */
-		if (room(h, a[0])) goto host;
-		return 0;
+		st = room(s, 1, a[0], &msg);
+		goto status;
 	}
 	ti = j == 1 ? a[3] : j <= 3 ? a[2] : j == 4 ? a[5] : a[4];
 	if (j >= GC_SERVICES - 1 || ti >= m->nty || m->ty[ti].kind != 2) goto bad;
@@ -512,7 +541,7 @@ int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a) {
 	switch (j) {
 	case 1: { /* ARRAY_NEW [value low, high, n, type] -> object */
 		V v;
-		if (!(r = new_array(s, m, (uint32_t)ti, a[2], &st, &msg))) goto status;
+		if (!(r = new_array(s, 1, m, (uint32_t)ti, a[2], &st, &msg))) goto status;
 		v.lo = a[0]; /* the value, read after the allocation */
 		v.hi = a[1];
 		fill(h, r + ARRAY_DATA, (uint32_t)es, v, a[2]);
@@ -521,7 +550,7 @@ int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a) {
 	}
 	case 2: /* ARRAY_NEW_DATA [offset, n, type, segment]: the segment's bounds first (LESSONS 102) */
 		if (a[0] + a[1] * es > len) return 2;
-		if (!(r = new_array(s, m, (uint32_t)ti, a[1], &st, &msg))) goto status;
+		if (!(r = new_array(s, 1, m, (uint32_t)ti, a[1], &st, &msg))) goto status;
 		memcpy(h->mem->base + r + ARRAY_DATA, data + a[0], (size_t)(a[1] * es));
 		a[0] = r;
 		return 0;
@@ -530,7 +559,7 @@ int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a) {
 		if (a[0] + a[1] > len) return 9;
 		o = a[0];
 		n = a[1];
-		if (!(r = new_array(s, m, (uint32_t)ti, n, &st, &msg))) goto status;
+		if (!(r = new_array(s, 1, m, (uint32_t)ti, n, &st, &msg))) goto status;
 		for (k = 0; k < n; k++) { /* the items after the allocation (B3) */
 			V v;
 			v.lo = in->items[seg][o + k];
@@ -567,8 +596,7 @@ int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a) {
 	}
 	}
 status:
-	if (st != S_HOST) return st;
-host:
+	if (st != S_HOST) return st; /* 0, or a trap: 18, or 5 before a collection moved anything */
 	WB_MSG(s, msg);
 	return S_HOST;
 bad:
@@ -615,29 +643,6 @@ static int handles_rehash(waboros_store *s, size_t cap) {
 		if (s->hw[i]) s->hmap[hfind(s, s->hw[i])] = (uint32_t)(i + 1);
 	return 0;
 }
-/* the free slots, a min-heap: the lowest is reused first (`free_handles`, heapq) */
-static void free_push(waboros_store *s, size_t i) {
-	size_t k = s->nfree++;
-	while (k && s->hfree[(k - 1) / 2] > i) {
-		s->hfree[k] = s->hfree[(k - 1) / 2];
-		k = (k - 1) / 2;
-	}
-	s->hfree[k] = i;
-}
-static size_t free_pop(waboros_store *s) {
-	size_t top = s->hfree[0], last = s->hfree[--s->nfree], k = 0;
-	for (;;) {
-		size_t c = 2 * k + 1;
-		if (c >= s->nfree) break;
-		if (c + 1 < s->nfree && s->hfree[c + 1] < s->hfree[c]) c++;
-		if (s->hfree[c] >= last) break;
-		s->hfree[k] = s->hfree[c];
-		k = c;
-	}
-	if (s->nfree) s->hfree[k] = last;
-	return top;
-}
-
 /* `from_raw`'s handle: one per word, the lowest free slot reused; API value n << 2 */
 static int handle(waboros_store *s, uint64_t w, int kind, uint64_t *v) {
 	size_t i, live = s->nh - s->nfree;
@@ -647,7 +652,7 @@ static int handle(waboros_store *s, uint64_t w, int kind, uint64_t *v) {
 	}
 	if (2 * (live + 1) > s->hcap && handles_rehash(s, s->hcap ? 2 * s->hcap : 64)) return -2;
 	if (s->nfree) {
-		i = free_pop(s);
+		i = waboros_minheap_pop(s->hfree, &s->nfree);
 	} else {
 		if (s->nh == s->caph) { /* the table and the free heap grow together: a push never fails */
 			size_t cap = s->caph ? 2 * s->caph : 16;
@@ -733,7 +738,7 @@ void waboros_ref_release(waboros_store *s, uint64_t v) { /* Decision 11: the slo
 		}
 	}
 	s->hw[(v >> 2) - 1] = 0;
-	free_push(s, (size_t)(v >> 2) - 1);
+	waboros_minheap_push(s->hfree, &s->nfree, (size_t)(v >> 2) - 1);
 }
 
 /* ---------------------------------------------------------------- exceptions (D63) */
@@ -788,5 +793,417 @@ int gc_uncaught(waboros_store *s, waboros_error *e) {
 int waboros_exception_payload(waboros_store *s, uint64_t *slots, size_t n) {
 	if (!s->has_pay || n < s->npay) return WABOROS_E_ARG;
 	if (s->npay) memcpy(slots, s->pay, 8 * s->npay);
+	return WABOROS_OK;
+}
+
+/* ---------------------------------------------------------------- the walk (walk.py) */
+/* From the exit record frame by frame through each site's ret_at, up and shift, across the entry's
+ * return point (its saved block) and every compiler's restore frame. Errors are texts in `why`
+ * (an internal error, never a guess): `walk.walk`'s checks. A frame is passed to `visit` with its
+ * site (16 bytes: ret, shift, ret_at, up, map), its module and its frame base. */
+typedef int (*visit_fn)(waboros_store *s, void *arg, const waboros_module *m, const uint8_t *site, uint64_t base,
+                        char *why);
+#define WHY 200
+static int say(char *why, const char *fmt, uint64_t a, uint64_t b) {
+	snprintf(why, WHY, fmt, (unsigned long long)a, (unsigned long long)b);
+	return -1;
+}
+/* the module whose code holds pc and the site whose return address it is (`_site`) */
+static int site_of(waboros_store *s, uint64_t pc, waboros_module **mm, const uint8_t **site, char *why) {
+	size_t i;
+	for (i = 0; i < s->ninst; i++) {
+		waboros_module *m = s->inst[i]->mod;
+		uint64_t code = (uint64_t)(uintptr_t)m->code, rel, lo = 0, hi;
+		const uint8_t *t;
+		if (!m->code || pc < code || pc - code >= m->code_n) continue;
+		rel = pc - code;
+		t = m->b + m->smaps_at;
+		hi = waboros_ld32(t);
+		while (lo < hi) { /* the sites rise by return offset (the reader checked it) */
+			uint64_t mid = lo + (hi - lo) / 2, r = waboros_ld32(t + 4 + 16 * mid);
+			if (r == rel) {
+				*mm = m;
+				*site = t + 4 + 16 * mid;
+				return 0;
+			}
+			if (r < rel) lo = mid + 1;
+			else hi = mid;
+		}
+		return say(why, "JIT walk: return address %#llx is not a call site", pc, 0);
+	}
+	return say(why, "JIT walk: return address %#llx is in no code of the store", pc, 0);
+}
+/* a restore point of a compiler-string copy the store's instances use: its frame's numbers */
+static int restore_of(waboros_store *s, uint64_t pc, uint64_t *ret_at, uint64_t *up) {
+	size_t i;
+	for (i = 0; i < s->ninst; i++) {
+		const Copy *c = s->inst[i]->mod->copy;
+		if (pc == (uint64_t)(uintptr_t)c->exec + c->rel[2]) {
+			*ret_at = c->ret_at;
+			*up = c->up;
+			return 1;
+		}
+	}
+	return 0;
+}
+static uint16_t ld16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+/* `walk.walk`: the segments' frame bases in seg (innermost first, room for active + 1) */
+static int walk(waboros_store *s, visit_fn visit, void *arg, uint64_t *seg, size_t *nseg, char *why) {
+	const waboros_runtime *rt = waboros_runtime_get();
+	uint64_t lo = s->nlimit - 4096, hi = s->stack_hi, sp = s->exit[0], pc = s->exit[1], base = s->exit[2];
+	const uint8_t *site;
+	waboros_module *m;
+#define READ(a, out)                                                                                               \
+	do {                                                                                                       \
+		uint64_t a_ = (a);                                                                                 \
+		if (a_ < lo || hi < 8 || a_ > hi - 8)                                                              \
+			return say(why, "JIT walk: stack address %#llx outside the stack's bounds (%#llx)", a_, lo); \
+		memcpy(&(out), (const void *)(uintptr_t)a_, 8);                                                     \
+	} while (0)
+	*nseg = 0;
+	if (!s->bounds_ok || !rt) return say(why, "JIT walk: the thread's stack bounds are unknown", 0, 0);
+	if (!sp) return 0;
+	if (site_of(s, pc, &m, &site, why)) return -1;
+	for (;;) {
+		uint64_t nsp, ra, ru, b;
+		if (visit && visit(s, arg, m, site, base, why)) return -1;
+		READ(sp + ld16(site + 8), pc);
+		nsp = sp + ld16(site + 10);
+		if (restore_of(s, pc, &ra, &ru)) { /* one restore frame at most; the tail-called frame keeps the base */
+			READ(nsp + ra, pc);
+			nsp += ru;
+			if (restore_of(s, pc, &ra, &ru)) return say(why, "JIT walk: a restore frame returns to another", 0, 0);
+		}
+		if (nsp <= sp) return say(why, "JIT walk: stack pointer %#llx not above %#llx", nsp, sp);
+		if (pc == rt->entry_ret) {
+			uint64_t saved = nsp + rt->entry_saved;
+			READ(saved + 24, b);
+			if (b != base) return say(why, "JIT walk: frame base %#llx is not its entry's", base, 0);
+			seg[(*nseg)++] = base;
+			if (*nseg > s->active) return say(why, "JIT walk: more segments than active entries", 0, 0);
+			READ(saved, sp);
+			READ(saved + 8, pc);
+			READ(saved + 16, base);
+			if (!sp) return 0;
+			if (sp <= saved) return say(why, "JIT walk: saved stack pointer %#llx not above %#llx", sp, saved);
+			if (site_of(s, pc, &m, &site, why)) return -1;
+			continue;
+		}
+		if (site_of(s, pc, &m, &site, why)) return -1;
+		sp = nsp;
+		base -= 8 * (uint64_t)waboros_ld32(site + 4);
+	}
+#undef READ
+}
+
+/* a frame's map: its slot count and the refs and live words (NULL: no reference slot) */
+static const uint8_t *map_of(const waboros_module *m, const uint8_t *site, uint32_t *n) {
+	uint32_t k = waboros_ld32(site + 12);
+	const uint8_t *p;
+	if (!k) return NULL;
+	p = m->b + m->smap_at[k - 1];
+	*n = waboros_ld32(p);
+	return p + 4;
+}
+static int bit(const uint8_t *words, uint32_t k) { return (int)(waboros_ld32(words + 4 * (uint64_t)(k / 32)) >> (k % 32) & 1); }
+
+/* `walk.valid`: a reference word of the any, extern or exn hierarchy of the store */
+static int valid(waboros_store *s, uint64_t w) {
+	uint64_t h;
+	if (!w) return 1;
+	if ((w & 3) == 2) {
+		h = w >> 2;
+		return h >= 1 && h <= s->nhosts && s->hosts[h - 1];
+	}
+	return s->heap && w < ((uint64_t)1 << 32) && ((w & 1) || is_object(s->heap, w));
+}
+
+/* the frame checks of `walk.check` and of `_gather`: a base with references lies in the value stack;
+ * the dead slots (refs, not live) are nulled (D65); in check mode each reference slot is valid */
+static int frame_check(waboros_store *s, void *arg, const waboros_module *m, const uint8_t *site, uint64_t base,
+                       char *why) {
+	uint32_t n = 0, k, w;
+	const uint8_t *refs = map_of(m, site, &n), *live;
+	uint64_t *slot = (uint64_t *)(uintptr_t)base;
+	if (!refs) return 0;
+	w = (n + 31) / 32;
+	live = refs + 4 * (uint64_t)w;
+	if (base < (uint64_t)(uintptr_t)s->vstack || base > s->vtop - 8 * (uint64_t)n)
+		return say(why, "JIT walk: frame base %#llx outside the value stack", base, 0);
+	for (k = 0; k < n; k++) {
+		if (bit(refs, k) && !bit(live, k)) slot[k] = 0;
+		if (arg && bit(refs, k) && !valid(s, slot[k]))
+			return say(why, "JIT walk check: a slot of %#llx is not a reference (%#llx)", base, slot[k]);
+	}
+	return 0;
+}
+
+int gc_walk_check(waboros_store *s, uint64_t slots) {
+	char *why = s->msg;
+	uint64_t *seg = (uint64_t *)malloc(((size_t)s->active + 1) * 8);
+	size_t n = 0, i;
+	int r;
+	if (!s->exit[0] || s->exit[2] > slots) {
+		free(seg);
+		return say(why, "JIT walk check: exit record not written (%#llx, %#llx)", s->exit[0], s->exit[2]);
+	}
+	if (!seg) return say(why, "JIT walk check: out of memory", 0, 0);
+	r = walk(s, frame_check, s, seg, &n, why);
+	if (!r && n != s->nwvsp + 1) r = say(why, "JIT walk check: %llu segments, %llu entries", n, s->nwvsp + 1);
+	for (i = 0; !r && i < n; i++) { /* outermost first: the value stack's base, then the nested entries' */
+		uint64_t want = i ? s->wvsp[i - 1] : (uint64_t)(uintptr_t)s->vstack;
+		if (seg[n - 1 - i] != want) r = say(why, "JIT walk check: segment at %#llx, entry at %#llx", seg[n - 1 - i], want);
+	}
+	free(seg);
+	return r;
+}
+
+/* ---------------------------------------------------------------- a collection (collect.py) */
+#define REPORT 0x800
+#define OVERFLOW 16
+#define ROOTS 0x1000
+#define NROOTS 7680
+#define HANDLES 16384
+#define VSTACK_RESERVE ((uint64_t)4 << 10)
+typedef struct {
+	uint64_t *p, n;
+	int skip;
+} Run;
+typedef struct {
+	Run *r;
+	size_t n, cap;
+	int oom;
+} Runs;
+static void add(Runs *rs, uint64_t *p, uint64_t n) {
+	if (rs->oom || !n) return;
+	if (rs->n == rs->cap) {
+		size_t c = rs->cap ? 2 * rs->cap : 64;
+		Run *q = (Run *)realloc(rs->r, c * sizeof *q);
+		if (!q) {
+			rs->oom = 1;
+			return;
+		}
+		rs->r = q;
+		rs->cap = c;
+	}
+	rs->r[rs->n].p = p;
+	rs->r[rs->n].n = n;
+	rs->r[rs->n++].skip = 0;
+}
+/* a frame's live slots as runs, dead ones nulled (`_ones`) */
+static int frame_roots(waboros_store *s, void *arg, const waboros_module *m, const uint8_t *site, uint64_t base,
+                       char *why) {
+	uint32_t n = 0, k = 0, w;
+	const uint8_t *refs = map_of(m, site, &n), *live;
+	if (!refs) return 0;
+	if (frame_check(s, NULL, m, site, base, why)) return -1;
+	w = (n + 31) / 32;
+	live = refs + 4 * (uint64_t)w;
+	while (k < n) {
+		uint32_t j = k;
+		if (!bit(live, k)) {
+			k++;
+			continue;
+		}
+		while (j < n && bit(live, j)) j++;
+		add((Runs *)arg, (uint64_t *)(uintptr_t)base + k, j - k);
+		k = j;
+	}
+	return 0;
+}
+typedef struct {
+	uint64_t *p;
+	size_t i;
+} Dup;
+static int dup_cmp(const void *a, const void *b) {
+	const Dup *x = (const Dup *)a, *y = (const Dup *)b;
+	if (x->p != y->p) return (uintptr_t)x->p < (uintptr_t)y->p ? -1 : 1;
+	return x->i < y->i ? -1 : x->i > y->i;
+}
+
+/* `_gather`: every root as runs of u64 words in place, in Python's order: the frames, then per
+ * instance its globals (each word once, by address: an imported global is its owner's word), its
+ * tables (once each), its passive not-dropped segments, then the handle table and the pending word */
+static int gather(waboros_store *s, Runs *rs, char *why) {
+	uint64_t *seg = (uint64_t *)malloc(((size_t)s->active + 1) * 8);
+	size_t n, i, first, nd = 0;
+	Dup *d;
+	if (!seg) return say(why, "out of memory (a collection)", 0, 0);
+	if (walk(s, frame_roots, rs, seg, &n, why)) {
+		free(seg);
+		return -1;
+	}
+	free(seg);
+	first = rs->n;
+	for (i = 0; i < s->ninst; i++) {
+		waboros_instance *in = s->inst[i];
+		const waboros_module *m = in->mod;
+		uint32_t k;
+		/* only what exists: an instantiation that failed (B6) leaves its later globals and tables
+		 * unmade (NULL), its earlier ones roots, as Python iterates only what it created */
+		for (k = 0; k < m->nglobals; k++)
+			if (in->gaddr[k] && root(m, m->gtype[k])) add(rs, in->gaddr[k], 1);
+		for (k = 0; k < m->ntables; k++)
+			if (in->tabs[k] && in->tabs[k]->refs) add(rs, in->tabs[k]->buf, in->tabs[k]->size);
+		for (k = 0; k < m->nelems; k++)
+			if (in->nitems[k] && root(m, m->elems[k].type)) add(rs, in->items[k], in->nitems[k]);
+	}
+	if (!rs->oom && rs->n > first && (d = (Dup *)malloc((rs->n - first) * sizeof *d)) != NULL) {
+		for (i = first; i < rs->n; i++, nd++) d[nd].p = rs->r[i].p, d[nd].i = i;
+		qsort(d, nd, sizeof *d, dup_cmp); /* a later run at the same address is the same word or table */
+		for (i = 1; i < nd; i++)
+			if (d[i].p == d[i - 1].p) rs->r[d[i].i].skip = 1;
+		free(d);
+	} else if (rs->n > first) {
+		rs->oom = 1;
+	}
+	add(rs, s->hw, s->nh);
+	add(rs, &s->exn, 1);
+	return rs->oom ? say(why, "out of memory (a collection)", 0, 0) : 0;
+}
+
+/* the collector's export `name`, called as a nested entry above the service's slots (B1) */
+static int ccall(waboros_store *s, const char *name, uint64_t *slots, size_t n) {
+	waboros_extern x;
+	waboros_error e;
+	memset(&e, 0, sizeof e);
+	if (waboros_export(s->coll, name, strlen(name), &x) || x.kind != WABOROS_EXTERN_FUNC) {
+		snprintf(s->msg, sizeof s->msg, "%s: the collector has no %s", GC_LOST, name);
+		return -1;
+	}
+	if (waboros_call_inst(s, s->coll, x.index, slots, n, &e)) {
+		snprintf(s->msg, sizeof s->msg, "%s: the collector trapped (%.120s)", GC_LOST, e.msg);
+		return -1;
+	}
+	return 0;
+}
+
+/* `_free`: the host values no root or live object holds, unless the report overflowed */
+static void free_hosts(waboros_store *s) {
+	Heap *h = s->heap;
+	size_t k;
+	if (rd32(h, OVERFLOW)) return;
+	for (k = 1; k <= s->nhosts; k++)
+		if (s->hosts[k - 1] && (k >= HANDLES || !(h->mem->base[REPORT + (k >> 3)] >> (k & 7) & 1)))
+			waboros_host_release(s, k - 1);
+}
+
+/* `collect.collect` from a service: the active space into the other half. 0, or a status: 5 before
+ * anything moves, 13 with the text in s->msg (*msg points there) */
+static int32_t collect(waboros_store *s, const char **msg) {
+	Heap *h = s->heap;
+	Runs rs;
+	waboros_error e;
+	uint64_t half = h->cap / 2, lo = h->lo, cur = rd32(h, CURSOR), to, a[4], *buf, nw;
+	size_t i, used = 0, np = 0;
+	struct Piece {
+		uint64_t *p;
+		size_t at, k;
+	} *pc;
+	*msg = s->msg;
+	if (s->gc_lost) {
+		waboros_cpy(s->msg, sizeof s->msg, GC_LOST);
+		return S_HOST;
+	}
+	if (!(s->exit[0] && s->vsp > s->exit[2])) {
+		waboros_cpy(s->msg, sizeof s->msg, "a collection outside a host call that set the frame base (B1)");
+		return S_HOST;
+	}
+	memset(&e, 0, sizeof e);
+	if (!s->coll && collector(s, &e)) {
+		waboros_cpy(s->msg, sizeof s->msg, e.msg);
+		return S_HOST;
+	}
+	if (s->vsp + VSTACK_RESERVE > s->vtop) return 5; /* before anything moves */
+	s->coll->ctx[W_NSTACK_LIMIT] = s->bounds_ok ? s->stack_lo + ((uint64_t)64 << 10)
+	                                            : s->nlimit > ((uint64_t)256 << 10) ? s->nlimit - ((uint64_t)256 << 10) : 0;
+	s->coll->ctx[W_VSTACK_LIMIT] = s->vtop;
+	s->coll->ctx[W_INTERRUPT] = 0; /* an interrupt() is never the collector's: its polls never fire */
+	memset(&rs, 0, sizeof rs);
+	pc = (struct Piece *)malloc(NROOTS * sizeof *pc);
+	if (!pc || gather(s, &rs, s->msg)) {
+		if (!pc) waboros_cpy(s->msg, sizeof s->msg, "out of memory (a collection)");
+		free(pc);
+		free(rs.r);
+		return S_HOST;
+	}
+	to = h->end <= OBJ + half ? OBJ + half : OBJ;
+	buf = (uint64_t *)(void *)(h->mem->base + ROOTS);
+	s->gc_lost = 1; /* until the heap's words are consistent again */
+	a[0] = lo, a[1] = cur, a[2] = to, a[3] = to + half;
+	if (ccall(s, "begin", a, 4)) goto lost;
+	for (i = 0; i < rs.n; i++) { /* in batches of at most NROOTS words, each piece moved back after */
+		uint64_t *p = rs.r[i].p, n = rs.r[i].skip ? 0 : rs.r[i].n;
+		while (n) {
+			size_t k = (size_t)(n < NROOTS - used ? n : NROOTS - used), q;
+			memcpy(buf + used, p, 8 * k);
+			pc[np].p = p, pc[np].at = used, pc[np++].k = k;
+			p += k, n -= k, used += k;
+			if (used == NROOTS) {
+				a[0] = used;
+				s->roots_calls++;
+				s->roots_words += used;
+				s->roots_last = used;
+				if (ccall(s, "roots", a, 1)) goto lost;
+				for (q = 0; q < np; q++) memcpy(pc[q].p, buf + pc[q].at, 8 * pc[q].k);
+				used = np = 0;
+			}
+		}
+	}
+	if (used) {
+		size_t q;
+		a[0] = used;
+		s->roots_calls++;
+		s->roots_words += used;
+		s->roots_last = used;
+		if (ccall(s, "roots", a, 1)) goto lost;
+		for (q = 0; q < np; q++) memcpy(pc[q].p, buf + pc[q].at, 8 * pc[q].k);
+	}
+	if (ccall(s, "finish", a, 1)) goto lost;
+	nw = a[0] & 0xFFFFFFFFu;
+	free(pc);
+	free(rs.r);
+	h->lo = to;
+	h->end = to + half;
+	wr32(h, CURSOR, (uint32_t)nw);
+	wr32(h, LIMIT, (uint32_t)h->end);
+	if (s->hcap && handles_rehash(s, s->hcap)) { /* B5: the words moved; the map follows */
+		waboros_cpy(s->msg, sizeof s->msg, GC_LOST ": out of memory (the handle map)");
+		return S_HOST; /* lost: the map no longer finds the handles */
+	}
+	free_hosts(s);
+	if (s->eng->gc_poison) {
+		memset(h->mem->base + lo, POISON, (size_t)(cur - lo));
+		memset(h->mem->base + nw, POISON, (size_t)(h->end - nw));
+	}
+	s->collections++;
+	s->gc_lost = 0;
+	return 0;
+lost:
+	free(pc);
+	free(rs.r);
+	return S_HOST;
+}
+
+/* ---------------------------------------------------------------- tests only (C1) */
+int waboros_debug_get(waboros_store *s, const waboros_instance *in, waboros_debug *d) {
+	const waboros_runtime *rt = waboros_runtime_get();
+	memset(d, 0, sizeof *d);
+	if (s->heap) {
+		Heap *h = s->heap;
+		d->heap = h->mem->base;
+		d->cap = h->cap, d->lo = h->lo, d->end = h->end;
+		d->cursor = rd32(h, CURSOR), d->limit = rd32(h, LIMIT);
+		d->committed = h->low;
+	}
+	d->collections = s->collections, d->roots_calls = s->roots_calls, d->roots_words = s->roots_words;
+	d->roots_last = s->roots_last;
+	d->exit_record = (uint64_t)(uintptr_t)s->exit;
+	d->vstack = (uint64_t)(uintptr_t)s->vstack;
+	d->entry_ret = rt ? rt->entry_ret : 0;
+	d->entry_saved = rt ? rt->entry_saved : 0;
+	d->code = in ? (uint64_t)(uintptr_t)in->mod->code : 0;
+	d->lost = s->gc_lost;
 	return WABOROS_OK;
 }

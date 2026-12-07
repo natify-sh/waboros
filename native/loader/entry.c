@@ -23,6 +23,8 @@ static const uint8_t ENTRY_SYSV[] = {
 #define SP_STUB_SYSV 93
 #define RUNTIME_BYTES ENTRY_SYSV
 #define SP_STUB SP_STUB_SYSV
+#define ENTRY_RET ENTRY_SYSV_RET
+#define ENTRY_SAVED ENTRY_SYSV_SAVED
 #endif
 
 static waboros_runtime rt;
@@ -38,6 +40,8 @@ const waboros_runtime *waboros_runtime_get(void) {
 		if (p) { /* kept for the process's lifetime */
 			rt.entry = (uintptr_t)p;
 			rt.sp_stub = (uintptr_t)(p + SP_STUB);
+			rt.entry_ret = (uintptr_t)(p + ENTRY_RET);
+			rt.entry_saved = ENTRY_SAVED;
 			rt_done = 1;
 		}
 	}

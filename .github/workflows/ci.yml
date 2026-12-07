@@ -343,6 +343,12 @@ jobs:
             uv run python tools/spec_diff.py py-$b-$t.json c-$b-$t.json
             uv run python tools/spec_diff.py c-$b-$t.json py-$b-$t.json
           done; done
+          # step 5b (item 3): gc/ and exceptions/ with a collection at every allocation that may collect
+          # and the freed space poisoned, the C loader's walk check on
+          for b in guard explicit; do for e in cloader-jit-x86_64 cloader-jit-sljit-x86_64; do
+            WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run \
+              --engine $e $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+          done; done
         env:
           WABOROS_JIT_WALK_CHECK: "1"
       - run: uv run python -m tests.spec.run --engine jit-x86_64 --in-process --json spec-jit-x86_64.json

@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # S0017 The C reference loader
@@ -407,6 +407,11 @@ typedef struct { uint32_t nparams, nresults; const uint8_t *types; } waboros_fun
   `test_huge_table_minimum_is_out_of_memory` compares them. A host function's reference result
   that fails its check (A11) gets one generic text ("a host function's reference result does not
   match its type"), not `to_raw`'s reason for the case: the status (13) is the contract.
+* **The walk check's first error** (A12, step 5b, not a contract): the C loader checks each frame
+  (a frame base in the value stack, the dead slots nulled, every reference slot valid) while it walks,
+  and the segments against the active entries after; `walk.check` walks first, then compares the
+  segments, then checks the frames. When several errors coexist, the first text reported can differ;
+  both give 13.
 
 **Step 5's precisions** (amendments of 2026-12-06, "Changes"):
 ```c
@@ -1049,7 +1054,8 @@ imports (step 3's Python budget); the others already use WAT.
 | host errors | `test_abi.py::test_host_exception_surfaces_as_itself` (inside a nested entry), `::test_a_host_that_never_writes_its_status_fails` (as the shim test, "Host calls"); `test_exceptions.py::test_a_host_trap_14_is_a_host_error_never_status_14` |
 | stacks | `test_abi.py::test_native_stack_overflow_capped_by_a_small_thread_stack`, `::test_value_stack_overflow` |
 | memories, tables | `test_memory64.py::test_move_from_wasm`, `::test_move_in_a_nested_entry`, `::test_table64_grow_results_and_cap`, `::test_huge_table_minimum_is_out_of_memory`; `test_tables.py::test_table_grow_across_nested_entries` |
-| references | `test_tables.py::test_externref_round_trip`, `::test_funcref_out_and_back_in`; `test_gc_collect.py::test_handles_keep_their_identity`, `::test_released_handles_are_reclaimed`, `::test_held_handles_survive_the_release_of_others`, `::test_host_values_are_freed_and_reused_lowest_first`; `test_gc_roots.py::test_an_imported_global_is_a_root`, `::test_a_table_imported_by_two_instances_is_visited_once`, `::test_a_failed_instantiation_leaves_its_globals_roots` |
+| references | `test_tables.py::test_externref_round_trip`, `::test_funcref_out_and_back_in`; `test_gc_collect.py::test_handles_keep_their_identity`, `::test_released_handles_are_reclaimed`, `::test_held_handles_survive_the_release_of_others`, `::test_host_values_are_freed_and_reused_lowest_first`; `test_gc_roots.py::test_an_imported_global_is_a_root`, `::test_a_table_imported_by_two_instances_is_visited_once`, `::test_a_failed_instantiation_leaves_its_globals_roots`, `::test_a_frame_of_another_instance_and_a_host_thunk_frame` (via a function record, a tail call's restore frame and a host thunk; the walk check on and off; step 5b) |
+| dead slots (D65, step 5b) | `test_gc_roots.py::test_t16_a_dead_slot_reads_null_and_its_live_neighbour_moved` (both cases), `::test_t24_t25_a_dead_local_does_not_retain` (without `WABOROS_JIT_NOLIVE`, which no file can carry, S0014 Q11) |
 | collector | `test_gc_collect.py::test_growth_doubles_never_shrinks_and_flips`, `::test_a_collector_trap_loses_the_store`, `::test_lost_store_does_not_resume_wasm`, `::test_tables_are_roots_in_batches_and_funcref_tables_are_not` |
 | threads | `test_memory64.py::test_another_thread_is_refused_while_a_host_import_runs` |
 | boundary | D71's distinctness (step 6, with mixed stores, A9): a file re-labelled with another compiler version (E1) loads with its own copy, and the two contexts' `HOST_BRIDGE` differ. The Win64 `entry` bytes and a file's `win64` bridge calling `dispatch` through an `ms_abi` function on Linux x86-64, as `tests/sljit/test_win64_bridge.py` does |
@@ -1660,3 +1666,52 @@ When approved and implemented:
   handles of arrays of random lengths released out of order (words in an arithmetic progression never collide
   under the multiplicative hash, so they would test no cluster); the mutants "never shift back" and "always
   shift back" fail it.
+* 2026-12-07: step 5b done (Linux glibc x86-64): `gc.c` gains the walk (`walk.walk`: sites by binary search
+  of the module's stack maps, the runtime entry's return point and saved block from `entry.c`, the restore
+  point of each compiler-string copy the store's instances use, every read inside the stack's bounds) and the
+  walk check at every host call and libcall (`dispatch`, `WABOROS_JIT_WALK_CHECK=1`; the nested entries'
+  frames kept as `walk_vsp`); roots taken in place in Python's order, globals and tables deduplicated by
+  address (an index sorted by address, the first kept); the collection (`collect.collect`: the
+  preconditions, the collector's context, the store lost from `begin` to the write-back, ROOTS in batches
+  of 7 680 copied back, the handle map rebuilt with 5a's `handles_rehash`, host values freed unless the
+  report overflowed and their numbers reused lowest first, the poison); `heap.room`'s collecting rule with
+  `WABOROS_JIT_GC_STRESS` and `_POISON`; the switches read at engine creation (C9); `dispatch` step 7 and
+  `WABOROS_E_LOST` from `waboros_call`, `waboros_instantiate`, `waboros_global_get` and
+  `waboros_table_grow`; `waboros_debug_get` (C1). The reader keeps each stack map's offset. Tests:
+  `test_runtime.py`'s GC rows and the exit-record test (A9), 16 cases adapted as C8 with the Python tests'
+  WAT. Numbers: both engines on `step5.txt` with the walk check in guard, explicit and `auto`: pass 64 229,
+  fail 0, skip 1 233; `gc/` and `exceptions/` under stress and poison, guard and explicit, both engines:
+  pass 905, fail 0, skip 3; `spec_diff` on the whole list, guard and explicit, both compilers, both ways:
+  0; the GCC `address,undefined` library on both list runs and both switch runs in guard mode and on the
+  runtime tests: the same numbers, no report; `ctest -R loader_` under it 8/8; ctest 12/12; `pytest tests/cloader` 96
+  passed, 1 skipped, and `pytest -n 4` 1 635 passed, 122 skipped, after the review fixes below (84 and 1 623 before
+  the follow-ups). Mutants (each removed): global, table, frame and handle roots, the handle-map rebuild, the host
+  values' release, `dispatch` step 7 and the deduplication each fail a runtime test or the switch run;
+  passive segments fail the switch run only; the pending word (D7's defence, as in Python) and the
+  dead-slot nulling (D65; Python's t16/t24 are not in "Runtime tests") survive. Size: C +577/−53, Python
+  +316/−8.
+* 2026-12-07: step 5b follow-ups (orchestrator): Python's t16 and t24/t25 join "Runtime tests" (D65's
+  nulling has a C test now: the "dead slots not nulled" mutant fails `test_t16…[collection]`); the walk
+  check's first error text recorded under A12 (not a contract); host values get the handles' shape: a
+  pointer -> number map (open addressing, backward-shift deletion) and the free numbers in a min-heap,
+  shared with the handles (`waboros_minheap_push`/`_pop` in `instance.c`), so a collection's frees and the
+  next `waboros_extern_word` cost no scan (10 000 new host values, each kept in a table by a call: 0.027 s
+  rising to 0.031 s from 0 to 60 000 live, against 0.091 s to 0.555 s with the scan of HEAD); a test frees a
+  third of 3 000 host values with random keys in one collection and checks the survivors' words and the
+  lowest reused (the mutants "never shift back" and "always shift back" fail it). Size of the follow-ups:
+  C +83/−31, Python +70 (step 5b in all: C +660/−84, Python +386/−8).
+* 2026-12-07: step 5b review fixes: **a crash** of the interpreter: the roots ran over every global and table of
+  every instance, but an instantiation that failed in a global's or a table's initial value (B6) leaves the later
+  ones unmade (NULL); the gathering now takes only what exists, as Python iterates what it created (a reviewer's
+  script ended with SIGSEGV, ASan at the null table; the other walks over a partial instance read its context or
+  check for NULL already). New runtime tests: `test_a_failed_initial_value_leaves_a_usable_store` (a trap in a
+  global's and in a table's initial value, then collections), `test_a_frame_of_another_instance_and_a_host_thunk_frame`
+  (a record call, a tail call's restore frame and a host thunk, the walk check on and off; LESSONS 116: no C test
+  walked a restore frame); `waboros_table_grow` on a lost store; the tables test asserts the first batch full
+  (`waboros_debug` gains `roots_last`; `committed` documented as the low region only, as Python's). The mutants
+  "no restore branch in the walk" and "the old root loop" fail them. The store's flag is `gc_lost` (the guard
+  helper is `lost()`). Numbers after the fixes: the reviewer's script survives in both cases; command 3 in guard
+  mode, both engines, pass 905; command 2 in guard mode on `cloader-jit-x86_64` pass 64 229; `pytest
+  tests/cloader` 96 passed, 1 skipped; `pytest -n 4` 1 635 passed, 122 skipped; ctest 12/12; the GCC sanitizer
+  build's `ctest -R loader_` 8/8 and the runtime tests through it 61 passed, no report. Step 5b in all: C
+  +670/−85, Python +452/−8.

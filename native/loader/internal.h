@@ -32,6 +32,8 @@ void os_guard_remove(uint32_t kind, int64_t slot);
 /* ---------------------------------------------------------------- the runtime's entry (entry.c) */
 typedef struct {
 	uintptr_t entry, sp_stub;
+	uintptr_t entry_ret;  /* the return point of entry's call: the walk's entry point */
+	uint64_t entry_saved; /* the saved block {sp, pc, frame of the exit record, frame}, from sp at that call */
 } waboros_runtime;
 const waboros_runtime *waboros_runtime_get(void); /* NULL: none for this host (or no memory) */
 int32_t waboros_enter(uintptr_t entry, uint64_t *ctx, uint64_t *frame, uintptr_t c_entry);
@@ -72,6 +74,7 @@ struct waboros_engine {
 	size_t nkeys, capkeys;
 	uint64_t next_tag;
 	waboros_module *collector; /* collector.wasm compiled through the seam (path 1) or supplied (5c) */
+	uint8_t walk_check, gc_stress, gc_poison; /* WABOROS_JIT_WALK_CHECK, _GC_STRESS, _GC_POISON */
 };
 typedef struct {
 	uint8_t mode, items; /* mode 0 active, 1 passive, 2 declarative; items 0 indices, 1 exprs */
@@ -113,6 +116,7 @@ struct waboros_module {
 	uint32_t nrtts, nthrown;    /* .waboros.context: RTT types, thrown tags (u32 lists at rtts_at, thrown_at) */
 	uint64_t rtts_at, thrown_at, smaps_at, smaps_n; /* file offsets; the stack-map payload (the walk, 5b) */
 	uint64_t traps_at, ntraps; /* the fault map: ntraps u32 pairs at b + traps_at */
+	uint64_t *smap_at;          /* the walk: map k (from 1) of the stack-map pool at b + smap_at[k - 1] */
 	/* the code, mapped at the first instantiation; freed with the last user */
 	uint8_t *code;
 	uint64_t code_mapped;
@@ -174,10 +178,14 @@ struct waboros_store {
 	uint64_t exit[3], exn; /* the exit record {sp, pc, frame}; the pending-exception word */
 	int bounds_read, bounds_ok;
 	int guard; /* guard-mode code in the store: the chain is checked at every entry (`StoreState.guard`) */
-	uint64_t stack_lo;
+	uint64_t stack_lo, stack_hi;
 	waboros_instance **inst;
 	size_t ninst, capinst;
-	void **hosts; /* host values: word (h << 2) | 2 is hosts[h - 1] (`_host_word`) */
+	void **hosts; /* host values: word (h << 2) | 2 is hosts[h - 1] (`_host_word`); NULL: freed */
+	uint32_t *xmap; /* host pointer -> its number (open addressing, as the handles'); xcap a power of two */
+	size_t xcap;
+	size_t *xfree;  /* the freed numbers - 1, a min-heap of nxfree: the lowest reused first */
+	size_t nxfree;
 	size_t nhosts, caphosts;
 	Host *hfn; /* host functions: extern {FUNC, i, NULL} is hfn[i] */
 	size_t nhfn, caphfn;
@@ -197,6 +205,10 @@ struct waboros_store {
 	uint64_t *pay;
 	size_t npay, cappay;
 	int has_pay;
+	int gc_lost;       /* a collection did not complete: every call refused (D61) */
+	uint64_t *wvsp;    /* check mode: the frames of the nested entries, outermost first (`walk_vsp`) */
+	size_t nwvsp, capwvsp;
+	uint64_t collections, roots_calls, roots_words, roots_last; /* counts (waboros_debug) */
 };
 
 struct waboros_instance {
@@ -220,7 +232,13 @@ typedef struct {
 void waboros_mem_words(Mem *me);
 int waboros_users_add(Users *u, waboros_instance *in, uint32_t word);
 uint64_t waboros_type_id(waboros_module *m, uint32_t ti); /* 0: out of memory */
-int waboros_top(const waboros_module *m, int32_t heap);   /* the hierarchy: H_FUNC, H_EXTERN, H_EXN or H_ANY */
+int waboros_top(const waboros_module *m, int32_t heap); /* the hierarchy: H_FUNC, H_EXTERN, H_EXN or H_ANY */
+/* a min-heap of slot indices (`heapq`): the handles' and the host values' free slots */
+void waboros_minheap_push(size_t *h, size_t *n, size_t v);
+size_t waboros_minheap_pop(size_t *h, size_t *n);
+void waboros_host_release(waboros_store *s, size_t k); /* host value k + 1 freed (a collection, D61) */
+/* the collector's calls: a nested entry (gc.c) */
+int waboros_call_inst(waboros_store *s, waboros_instance *in, uint32_t f, uint64_t *slots, size_t nslots, waboros_error *e);
 int waboros_inst_make(waboros_store *s, waboros_module *m, const waboros_extern *im, int hidden,
                       waboros_instance **out, waboros_error *e);
 uint32_t waboros_func_offset(const waboros_module *m, uint32_t f);
@@ -235,6 +253,7 @@ typedef struct {
 typedef struct Heap {
 	Mem *mem;                     /* the hidden i32 memory (4 GiB + 32 MiB reserved, never moves) */
 	uint64_t types, cap, lo, end; /* the type area's next byte; both halves; the active space [lo, end) */
+	uint64_t low;                 /* the low region's committed end (header and type area) */
 	int tid_map;                  /* [TID_MAP, OBJ) committed */
 	GcRec *recs;                  /* type-info records by (exn, canonical key) */
 	size_t nrecs, caprecs;
@@ -254,6 +273,22 @@ int gc_instance(waboros_instance *in, waboros_error *e);
 int gc_cexpr(waboros_instance *in, uint32_t op, uint32_t ti, const V *a, uint32_t n, uint64_t *out, waboros_error *e);
 int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a); /* the GC group's service j */
 int gc_uncaught(waboros_store *s, waboros_error *e);                 /* status 14 at an entry */
+/* check mode (`walk.check`), at a host call or libcall with the given slots: 0, else 13's text in msg */
+int gc_walk_check(waboros_store *s, uint64_t slots);
+#define GC_LOST "GC heap lost: a collection did not complete"
+/* tests only (S0017 C1): not API, exported from the shared library */
+typedef struct {
+	uint8_t *heap; /* the GC heap's base; NULL: no heap */
+	uint64_t cap, lo, end, cursor, limit;
+	uint64_t committed; /* the low region's committed end only (header, type area), as Python's res.committed */
+	uint64_t collections, roots_calls, roots_words; /* counts since the store was made */
+	uint64_t roots_last;                            /* the words of the last `roots` call */
+	uint64_t exit_record, vstack;                   /* addresses: {sp, pc, frame}; the value stack's base */
+	uint64_t entry_ret, entry_saved;                /* the runtime entry's return point; its saved block from sp */
+	uint64_t code;                                  /* the instance's module code (0 when `inst` is NULL) */
+	int lost;
+} waboros_debug;
+int waboros_debug_get(waboros_store *, const waboros_instance *inst, waboros_debug *);
 /* a word -> its API form (0, a handle, or as it is); -1 not a reference of the store, -2 no memory */
 int gc_to_api(waboros_store *s, int hier, uint64_t w, uint64_t *v);
 /* handle `v` for heap type `heap` of `m` (hierarchy any, extern or exn) -> its word: 1; 0: no match;

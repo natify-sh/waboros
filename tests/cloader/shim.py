@@ -70,6 +70,22 @@ _COMPILE = ctypes.CFUNCTYPE(
 _RELEASE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, _U8P)
 
 
+class Debug(ctypes.Structure):  # waboros_debug (internal.h, tests only: S0017 C1)
+    _fields_ = [
+        ("heap", ctypes.c_void_p),
+        *((n, ctypes.c_uint64) for n in ("cap", "lo", "end", "cursor", "limit", "committed")),
+        *(
+            (n, ctypes.c_uint64)
+            for n in ("collections", "roots_calls", "roots_words", "roots_last")
+        ),
+        *(
+            (n, ctypes.c_uint64)
+            for n in ("exit_record", "vstack", "entry_ret", "entry_saved", "code")
+        ),
+        ("lost", ctypes.c_int),
+    ]
+
+
 class Extern(ctypes.Structure):  # waboros_extern
     _fields_ = [("kind", ctypes.c_uint32), ("index", ctypes.c_uint32), ("inst", ctypes.c_void_p)]
 
@@ -129,6 +145,7 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_ref_kind.argtypes = [vp, ctypes.c_uint64]
     lib.waboros_ref_release.argtypes = [vp, ctypes.c_uint64]
     lib.waboros_exception_payload.argtypes = [vp, u64p, ctypes.c_size_t]
+    lib.waboros_debug_get.argtypes = [vp, vp, ctypes.POINTER(Debug)]
     # the interpreter's image never chains (faulthandler, the `signal` module): its handler above
     # the C loader's breaks the chain, with Python's reason (S0017 "The guard handler"; `_broken`
     # finds the image the same way, `guard._image_finder`)
@@ -380,8 +397,16 @@ class Store:
 
     def global_get(self, g: Extern) -> tuple[int, int]:
         v = (ctypes.c_uint64 * 2)()
-        assert self.lib.waboros_global_get(self.st, ctypes.byref(g), v) == OK
+        st = self.lib.waboros_global_get(self.st, ctypes.byref(g), v)
+        if st != OK:
+            raise RuntimeError(f"waboros_global_get: status {st}")
         return v[0], v[1]
+
+    def debug(self, inst: int | None = None) -> Debug:
+        """The store's numbers (`waboros_debug_get`, tests only)."""
+        d = Debug()
+        assert self.lib.waboros_debug_get(self.st, inst, ctypes.byref(d)) == OK
+        return d
 
     def extern_word(self, key: int) -> int:
         """The host word of host value `key` (a non-zero number the caller chose)."""

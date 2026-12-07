@@ -75,6 +75,7 @@ typedef struct Ld {
 	int heap, subtype;
 	uint32_t nrtts, nthrown;
 	uint64_t rtts_at, thrown_at;
+	uint64_t *smap_at; /* each stack map's file offset (the walk) */
 	uint64_t recs_off;
 	uint32_t nrecs;
 	VT *st;
@@ -940,8 +941,11 @@ static void check_stackmaps(Ld *L) {
 	if (len - at < 4) rfail(&r, "truncated");
 	nmaps = ld32(d + at);
 	at += 4;
+	/* each map takes at least 4 bytes: a larger count fails in the loop, with the checks' own text */
+	L->smap_at = (uint64_t *)pool_n(L, (nmaps < (len - at) / 4 ? nmaps : (len - at) / 4) + 1, sizeof(uint64_t));
 	for (k = 0; k < nmaps; k++) {
 		uint64_t nsl, nz = 0;
+		L->smap_at[k] = L->off[S_STACKMAPS] + at;
 		if (len - at < 4) rfail(&r, "truncated");
 		nsl = ld32(d + at);
 		w = (nsl + 31) / 32;
@@ -1495,6 +1499,7 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	m->thrown_at = L->thrown_at;
 	m->smaps_at = L->off[S_STACKMAPS];
 	m->smaps_n = L->size[S_STACKMAPS];
+	m->smap_at = L->smap_at;
 	m->flags = L->flags;
 	m->traps_at = L->traps_at;
 	m->ntraps = L->ntraps;
@@ -1558,6 +1563,13 @@ int waboros_engine_new(const waboros_compiler *c, waboros_engine **out, waboros_
 	if (c) {
 		g->comp = *c;
 		g->has_comp = 1;
+	}
+	{ /* the test switches (S0013 "Test switches"; read here, C9) */
+		const char *w = getenv("WABOROS_JIT_WALK_CHECK"), *st = getenv("WABOROS_JIT_GC_STRESS"),
+		           *po = getenv("WABOROS_JIT_GC_POISON");
+		g->walk_check = w && !strcmp(w, "1");
+		g->gc_stress = st && !strcmp(st, "1");
+		g->gc_poison = po && !strcmp(po, "1");
 	}
 #ifdef WABOROS_RUNTIME
 	if (!(g->lock = os_lock_new())) {
