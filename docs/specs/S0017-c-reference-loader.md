@@ -1971,3 +1971,6 @@ When approved and implemented:
   0, `spec_diff` empty in guard and explicit for both compilers, `gc/`+`exceptions/` under stress 905,
   ctest with `loader_entry` and `loader_guard` 13/13. The CI configure lines no longer name
   `-DWABOROS_GUARD=ON`.
+* 2026-12-08: CI `arm64-bti` runs the C loader under QEMU on 16 files whose control flow crosses the loader's
+  code (calls, tables, links, GC services, exceptions), not on all of `step5.txt`: the whole list took over 4
+  hours there. Every claimed file still runs natively in job `arm64`.

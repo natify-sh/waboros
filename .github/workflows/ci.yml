@@ -258,12 +258,16 @@ jobs:
           WABOROS_JIT_BOUNDS: explicit
           WABOROS_JIT_WALK_CHECK: "1"
           WABOROS_JIT_GC_POISON: "1"
-      # S0017 step 6a: the C loader executes the files' blobs and code with BTI enforced: both engines on every
-      # claimed file, parity with the Python loader through files; the runtime tests (host calls, nested entries)
+      # S0017 step 6a: the C loader executes the files' blobs and code with BTI enforced: both engines on the
+      # files whose control flow crosses the loader's code (calls, tables, links, GC services, exceptions), parity
+      # with the Python loader through files; the runtime tests (host calls, nested entries). Every claimed file
+      # runs natively in job arm64; under QEMU the whole list took over 4 hours (2026-12-08), so a subset here
       - run: |
+          F="br_table call call_indirect call_ref return_call return_call_indirect return_call_ref func_ptrs imports linking
+             gc/array gc/struct gc/br_on_cast exceptions/throw exceptions/throw_ref exceptions/try_table"
           for t in jit-aarch64 jit-sljit-aarch64; do
-            WABOROS_JIT_ARTIFACT=1 $Q -m tests.spec.run --engine $t --json py-$t.json $(cat tests/cloader/step5.txt)
-            $Q -m tests.spec.run --engine cloader-$t --json c-$t.json $(cat tests/cloader/step5.txt)
+            WABOROS_JIT_ARTIFACT=1 $Q -m tests.spec.run --engine $t --json py-$t.json $F
+            $Q -m tests.spec.run --engine cloader-$t --json c-$t.json $F
             uv run python tools/spec_diff.py py-$t.json c-$t.json
             uv run python tools/spec_diff.py c-$t.json py-$t.json
           done
