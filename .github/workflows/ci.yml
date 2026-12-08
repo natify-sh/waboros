@@ -215,7 +215,7 @@ jobs:
       # loader_entry's pad-less C entry must die of SIGILL); the handler named ON (OFF by default on
       # aarch64 until arm64's guard run is recorded, S0017 A8)
       - run: |
-          cmake -S native -B build/native "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max" -DWABOROS_GUARD=ON
+          cmake -S native -B build/native "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max"
           cmake --build build/native
           ctest --test-dir build/native -N -R '^bti_' | grep "Total Tests: 2"
           ctest --test-dir build/native -R '^(bti_|loader_)' --output-on-failure
@@ -481,7 +481,7 @@ jobs:
       - run: uv sync --python 3.13
       # S0016 (PROT_BTI only where the CPU has it); S0017 step 6a: the C loader's guard handler named ON (OFF by
       # default on aarch64 until this job's guard run of item 3 is recorded, A8)
-      - run: cmake -S native -B build/native -DWABOROS_GUARD=ON && cmake --build build/native && ctest --test-dir build/native --output-on-failure
+      - run: cmake -S native -B build/native && cmake --build build/native && ctest --test-dir build/native --output-on-failure
       # llvm-mc and llvm-objcopy for the encoder tests (WABOROS_JIT_REQUIRE=1 below)
       - run: |  # the runner image's own LLVM (installed with its Clang), no apt: Ubuntu's mirrors failed for hours
           for d in $(ls -d /usr/lib/llvm-*/bin 2>/dev/null | sort -V -r); do

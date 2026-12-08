@@ -5,7 +5,7 @@ handlers stay for the process's lifetime. Both install orders, with nested calls
 module's host function traps in a Python instance, and the reverse); faulthandler enabled after
 the C install breaks the chain (the shim declares the interpreter's image); `SIG_DFL` set inside a
 host function fails that call and the next; faults that are not ours end the process as without
-us. The C handler runs on Linux glibc x86-64 (step 4a) and, in a build with `-DWABOROS_GUARD=ON`,
+us. The C handler runs on Linux glibc x86-64 (step 4a) and, by default since A8,
 aarch64 (step 6a): elsewhere these skip."""
 
 import os

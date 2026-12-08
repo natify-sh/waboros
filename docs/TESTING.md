@@ -129,7 +129,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   compiler string, with the test compiler (a callback into the Python compiler) and without one. Since step
   4b every family runs in both bounds modes, and a step-5 refusal is compared by its field too (the text
   between `.waboros.header: ` and ` is `); guard files are skipped only where the C loader has no handler
-  (`shim.guard_handler()`: Linux glibc x86-64 has one; aarch64 in a build with `-DWABOROS_GUARD=ON`, step 6a); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
+  (`shim.guard_handler()`: Linux glibc x86-64 has one; aarch64 too, step 6a, ON by default since A8); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
   the files are also written to `build/cloader-seeds` (`WABOROS_CLOADER_SEEDS`; the first 3 of each
   family, class, step and section, and every whole-file case: 11 MB, not committed) for `waboros_run
   --check` under sanitizers and, later, as fuzzer seeds. CI: jobs `sljit` (Linux x86-64) and `arm64`
@@ -161,8 +161,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   on an aarch64 host, and the tests of `tests/cloader/` compile with the host's target (`shim.HOST`).
   `step5.txt` serves both architectures (`test_step5_files.py` checks that `jit-aarch64` claims the same
   files). CI: `arm64` runs item 3 natively in all three modes, plus item 4 in full; that run is the
-  evidence for turning `WABOROS_GUARD` on by default there, and until then the build names
-  `-DWABOROS_GUARD=ON`. In a build without the handler, the engines compile explicit code in
+  evidence that turned `WABOROS_GUARD` on by default there (run 48118746342, S0017 A8). In a build without the handler, the engines compile explicit code in
   `auto` mode (`shim.compile_mode`); `WABOROS_JIT_BOUNDS=guard` is refused at step 5.
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under

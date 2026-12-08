@@ -221,16 +221,15 @@ def compile_mode() -> Iterator[None]:
 
 def guard_row() -> bool:
     """Is this a row where the C loader has a guard handler (S0017 "Rows": Linux glibc x86-64 since
-    step 4a; aarch64 since step 6a, where the build's default stays OFF until CI has shown item 3 in
-    guard mode, A8)? On x86-64 a build without it is a failure under WABOROS_JIT_REQUIRE=1, not a
-    skip."""
-    return MACHINE == 62 and guard.host_row() == "linux-glibc"
+    step 4a; aarch64 since step 6a, ON by default since CI showed item 3 in guard mode, A8)? There a
+    build without it is a failure under WABOROS_JIT_REQUIRE=1, not a skip."""
+    return MACHINE in (62, 183) and guard.host_row() == "linux-glibc"
 
 
 @functools.cache
 def guard_handler() -> bool:
     """Does this build of the C loader run guard files here? (S0017 "Rows": Linux glibc x86-64
-    from step 4a; aarch64 from step 6a in a build with `-DWABOROS_GUARD=ON`, A8.) Asked of the
+    from step 4a; aarch64 from step 6a, ON by default since A8.) Asked of the
     loader itself: the committed guard file of the host is refused at step 5 exactly where it has
     no handler (or the chain is already broken)."""
     f = ROOT / "tests" / "artifact" / "data" / f"v1-d75-host-{ARCH}-guard-thin.wbo"

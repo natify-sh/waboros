@@ -146,10 +146,9 @@ and the fault handler. The first row is Linux glibc x86-64.
   while explicit files run.
 * **Linux glibc aarch64** (A8, step 6a): the handler's code exists under `__linux__ &&
   (__x86_64__ || __aarch64__) && __GLIBC__` from step 6a, and ctest and the guard-mode runs
-  exercise it with `-DWABOROS_GUARD=ON` named explicitly. `WABOROS_GUARD` stays OFF by default
-  on aarch64 in step 6a. A separate commit turns it ON there once CI job `arm64` has passed item 3
-  in guard mode, and records that run's id in "Changes" (D47 rule 3; maintainer, 2026-12-08). The
-  same commit adds aarch64 to `shim.guard_row()`, so a build without the handler then fails the
+  exercise it. `WABOROS_GUARD` stayed OFF by default on aarch64 in step 6a; a separate commit turned
+  it ON once CI job `arm64` had passed item 3 in guard mode (run 48118746342; D47 rule 3; maintainer,
+  2026-12-08), and added aarch64 to `shim.guard_row()`, so a build without the handler then fails the
   guard tests under `WABOROS_JIT_REQUIRE=1` instead of skipping them. In the meantime, with the
   default (no handler), the `cloader-*-aarch64` engines compile explicit code in `auto` mode
   (`tests/cloader/engine.py`), while `WABOROS_JIT_BOUNDS=guard` still fails at step 5. The same
@@ -1966,3 +1965,9 @@ When approved and implemented:
   * **Size:** C +79/−14, ctests +89/−11 (C ~168 against ~130, 1.29×), Python +91/−62, CMake
     +22/−14 (over its 15: the architecture block moved up so the entry, link and guard tests
     share it), CI +47/−5.
+* 2026-12-08: A8 done: `WABOROS_GUARD` is ON by default on Linux glibc aarch64, and `shim.guard_row()`
+  includes aarch64. Evidence (D47 rule 3): CI run 48118746342 on 8a13946, job `arm64` (147668358538,
+  native `ubuntu-24.04-arm`): item 3 in guard, explicit and auto for both aarch64 engines pass 64229 fail
+  0, `spec_diff` empty in guard and explicit for both compilers, `gc/`+`exceptions/` under stress 905,
+  ctest with `loader_entry` and `loader_guard` 13/13. The CI configure lines no longer name
+  `-DWABOROS_GUARD=ON`.
