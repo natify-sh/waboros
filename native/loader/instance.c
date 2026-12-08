@@ -1291,21 +1291,25 @@ int waboros_inst_make(waboros_store *s, waboros_module *m, const waboros_extern 
 	return code;
 }
 
-int waboros_export(waboros_instance *in, const char *name, size_t len, waboros_extern *x) {
-	const waboros_module *m = in->mod;
+int waboros_mod_export(const waboros_module *m, const char *name, size_t len, uint32_t *kind, uint32_t *idx) {
 	const uint8_t *p = m->b + m->exports_at;
 	uint32_t i;
 	for (i = 0; i < m->nexports; i++) {
-		uint32_t n = waboros_ld32(p), kind = p[4 + n], idx = waboros_ld32(p + 5 + n);
+		uint32_t n = waboros_ld32(p);
 		if (n == len && !memcmp(p + 4, name, len)) {
-			x->kind = kind;
-			x->index = idx;
-			x->inst = in;
+			*kind = p[4 + n];
+			*idx = waboros_ld32(p + 5 + n);
 			return WABOROS_OK;
 		}
 		p += 9 + (uint64_t)n;
 	}
 	return WABOROS_E_ARG;
+}
+
+int waboros_export(waboros_instance *in, const char *name, size_t len, waboros_extern *x) {
+	if (waboros_mod_export(in->mod, name, len, &x->kind, &x->index)) return WABOROS_E_ARG;
+	x->inst = in;
+	return WABOROS_OK;
 }
 
 int waboros_global_get(waboros_store *s, const waboros_extern *x, uint64_t *v) {
@@ -1437,3 +1441,64 @@ int waboros_memory_data(waboros_store *s, const waboros_extern *x, uint8_t **bas
 	release(s, took);
 	return WABOROS_OK;
 }
+
+#if !WABOROS_WITH_GC
+/* ---------------------------------------------------------------- a build without GC (gc.c absent) */
+/* No file with the heap loads (C5), so no instance has the heap, a GC service word, an object or an
+ * exception object; the API answers "none" (C6). The walk lives in gc.c: WABOROS_JIT_WALK_CHECK
+ * checks nothing here. */
+int gc_heap_new(waboros_store *s, waboros_error *e) {
+	(void)s;
+	return fail(e, WABOROS_E_NO_GC_BUILD, "built without GC");
+}
+void gc_heap_free(waboros_store *s) { (void)s; }
+int gc_instance(waboros_instance *in, waboros_error *e) {
+	(void)in, (void)e;
+	return WABOROS_OK;
+}
+int gc_cexpr(waboros_instance *in, uint32_t op, uint32_t ti, const V *a, uint32_t n, uint64_t *out, waboros_error *e) {
+	(void)in, (void)op, (void)ti, (void)a, (void)n, (void)out;
+	return fail(e, WABOROS_E_NO_GC_BUILD, "built without GC");
+}
+int32_t gc_service(waboros_instance *in, uint32_t j, uint64_t *a) {
+	(void)j, (void)a;
+	WB_MSG(in->store, "built without GC");
+	return S_HOST;
+}
+int gc_uncaught(waboros_store *s, waboros_error *e) {
+	(void)s;
+	return fail(e, WABOROS_E_INTERNAL, "JIT code returned status 14 without an exception");
+}
+int gc_to_api(waboros_store *s, int hier, uint64_t w, uint64_t *v) { /* a host word or a record */
+	(void)s, (void)hier;
+	*v = w;
+	return 0;
+}
+int gc_from_handle(waboros_store *s, const waboros_module *m, int32_t heap, uint64_t v, uint64_t *w) {
+	(void)s, (void)m, (void)heap, (void)v, (void)w;
+	return 0;
+}
+int gc_walk_check(waboros_store *s, uint64_t slots) {
+	(void)s, (void)slots;
+	return 0;
+}
+uint64_t waboros_rooted(waboros_store *s, uint64_t v) { return (void)s, (void)v, 0; }
+int waboros_ref_kind(waboros_store *s, uint64_t v) { return (void)s, (void)v, -1; }
+void waboros_ref_release(waboros_store *s, uint64_t v) { (void)s, (void)v; }
+int waboros_exception_payload(waboros_store *s, uint64_t *slots, size_t n) {
+	(void)s, (void)slots, (void)n;
+	return WABOROS_E_ARG;
+}
+int waboros_engine_set_collector(waboros_engine *g, const uint8_t *wbo, size_t n, waboros_error *e) {
+	(void)g, (void)wbo, (void)n;
+	memset(e, 0, sizeof *e);
+	return fail(e, WABOROS_E_NO_GC_BUILD, "built without GC");
+}
+int waboros_debug_get(waboros_store *s, const waboros_instance *in, waboros_debug *d) {
+	memset(d, 0, sizeof *d);
+	d->exit_record = addr(s->exit);
+	d->vstack = addr(s->vstack);
+	d->code = in ? addr(in->mod->code) : 0;
+	return WABOROS_OK;
+}
+#endif

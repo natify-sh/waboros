@@ -23,7 +23,8 @@ from waboros.targets.jit.common import guard
 
 NAME = "libwaboros_loader_shared.so"
 OK, NOT_OURS, REFUSED, NEEDS_COMPILER, E_INTERNAL = 0, 1, 2, 3, 16
-E_NO_COLLECTOR, E_LINK, E_TYPE, E_ARG, E_THREAD, E_TRAP, E_INTERRUPT = 5, 6, 7, 8, 9, 10, 11
+E_NO_GC_BUILD, E_NO_COLLECTOR, E_LINK, E_TYPE, E_ARG = 4, 5, 6, 7, 8
+E_THREAD, E_TRAP, E_INTERRUPT = 9, 10, 11
 E_EXCEPTION, E_HOST, E_LOST, E_RESOURCE, E_GUARD = 12, 13, 14, 15, 17
 REF_KINDS = ("struct", "array", "i31", "exn")  # WABOROS_REF_* (S0017 step 5)
 EXTERN_FUNC, EXTERN_TABLE, EXTERN_MEMORY, EXTERN_GLOBAL, EXTERN_TAG = range(5)
@@ -146,6 +147,7 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_ref_release.argtypes = [vp, ctypes.c_uint64]
     lib.waboros_exception_payload.argtypes = [vp, u64p, ctypes.c_size_t]
     lib.waboros_debug_get.argtypes = [vp, vp, ctypes.POINTER(Debug)]
+    lib.waboros_engine_set_collector.argtypes = [vp, _U8P, ctypes.c_size_t, ctypes.POINTER(_Error)]
     # the interpreter's image never chains (faulthandler, the `signal` module): its handler above
     # the C loader's breaks the chain, with Python's reason (S0017 "The guard handler"; `_broken`
     # finds the image the same way, `guard._image_finder`)
@@ -241,6 +243,12 @@ class Engine:
         self.kept[ctypes.addressof(buf)] = buf
         out[0], outn[0] = ctypes.cast(buf, _U8P), len(thin)
         return 0
+
+    def set_collector(self, b: bytes) -> None:
+        """`waboros_engine_set_collector` (path 2, C4), or `CError`."""
+        buf, err = (ctypes.c_uint8 * len(b)).from_buffer_copy(b), _Error()
+        if self.lib.waboros_engine_set_collector(self.eng, buf, len(b), ctypes.byref(err)) != OK:
+            raise CError(err)
 
     def load(self, b: bytes) -> Result:
         buf = (ctypes.c_uint8 * len(b)).from_buffer_copy(b)

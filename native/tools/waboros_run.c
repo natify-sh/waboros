@@ -76,7 +76,10 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	if (argc >= 3 && (!strcmp(argv[1], "--dump") || !strcmp(argv[1], "--check"))) {
-		if (waboros_engine_new(NULL, &g, &e) != WABOROS_OK) return 2;
+		if (waboros_engine_new(NULL, &g, &e) != WABOROS_OK) {
+			fprintf(stderr, "waboros_run: no engine: %s\n", e.msg);
+			return 2;
+		}
 		/* one engine for every file: a later file of a compiler string meets the copy of the first */
 		for (i = 2; i < argc; i++) {
 			int r = load(g, argv[i], argv[1][2] == 'd');

@@ -290,6 +290,12 @@ jobs:
           cmake -S "$RUNNER_TEMP/nosub/native" -B "$RUNNER_TEMP/nosub/b" -DWABOROS_SLJIT=OFF
           cmake --build "$RUNNER_TEMP/nosub/b" --config Release
           ctest --test-dir "$RUNNER_TEMP/nosub/b" -C Release --output-on-failure
+      # S0017 item 6 (step 5c): the build without GC (heap files refused at load, ctest loader_check_no_gc)
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
+          cmake --build build/native-nogc
+          ctest --test-dir build/native-nogc --output-on-failure
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.
@@ -325,6 +331,16 @@ jobs:
           path: .cache/spec
           key: spec-${{ runner.os }}-${{ hashFiles('tests/spec/fetch.py', 'tests/spec/spectest.wat') }}
       - run: uv run python tests/spec/fetch.py
+      # S0017 item 6 (step 5c): the build without GC, and the collector embedded at build time from a file
+      # the Python compiler writes (tests/cloader/collector.py, explicit bounds: a guard collector would
+      # need the handler at engine creation); test_gc_builds.py runs both in a child
+      - run: |
+          cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
+          cmake --build build/native-nogc
+          uv run python -m tests.cloader.collector build/collector.wbo
+          cmake -S native -B build/native-cwbo -DWABOROS_COLLECTOR_WBO="$PWD/build/collector.wbo" -DWABOROS_SLJIT=OFF
+          cmake --build build/native-cwbo
+          ctest --test-dir build/native-cwbo --output-on-failure
       # S0017 item 4 in full (step 4b): the C reader (the shim over build/native) against the Python loader on the
       # refusal corpus, the committed files and every spec module's file, in both bounds modes; the guard tests
       - run: uv run pytest -q tests/cloader
@@ -342,6 +358,14 @@ jobs:
             WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-$t --json c-$b-$t.json $(cat tests/cloader/step5.txt)
             uv run python tools/spec_diff.py py-$b-$t.json c-$b-$t.json
             uv run python tools/spec_diff.py c-$b-$t.json py-$b-$t.json
+          done; done
+          # step 5c (item 6): the same switch runs with the collector supplied at run time, then embedded
+          for b in guard explicit; do for e in cloader-jit-x86_64 cloader-jit-sljit-x86_64; do
+            WABOROS_CLOADER_COLLECTOR=build/collector.wbo WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 \
+              WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+            WABOROS_LOADER_LIB=build/native-cwbo WABOROS_CLOADER_COLLECTOR=embedded WABOROS_JIT_GC_STRESS=1 \
+              WABOROS_JIT_GC_POISON=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e \
+              $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
           done; done
           # step 5b (item 3): gc/ and exceptions/ with a collection at every allocation that may collect
           # and the freed space poisoned, the C loader's walk check on

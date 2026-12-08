@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # S0017 The C reference loader
@@ -554,9 +554,13 @@ and exports `begin`, `roots`, `finish` and `is_subtype`.
    * A module with only `throw_ref` and `catch_all(_ref)` has no heap and runs (ARTIFACT.md
      part 3).
    * Whether this build stays is Open question 1.
+   * The walk is `gc.c`'s, so `WABOROS_JIT_WALK_CHECK=1` checks nothing in this build (step 5c).
    * **When** (C5): `WABOROS_E_NO_GC_BUILD` is given after steps 1-6 have passed, before the
      trampoline copy is adopted, so a malformed `heap` 1 file gets its own step's refusal first, and
-     a fat `heap` 1 file is never compiled.
+     a fat `heap` 1 file that passes steps 2-6 is never compiled. A fat file whose own code fails steps
+     2-6 (the other architecture's) is compiled first (D18: the loader has no wasm parser to see the
+     heap before), and its output is then refused with `WABOROS_E_NO_GC_BUILD` (step 5c review;
+     maintainer, 2026-12-08).
 
 **Step 5's precisions** (amendments of 2026-12-06):
 * **Path 1 is the engine having a compiler** (C3): the embedded one or one passed to
@@ -572,6 +576,11 @@ and exports `begin`, `roots`, `finish` and `is_subtype`.
   `gc.heap`, an unshared i32 memory (else `WABOROS_E_REFUSED`, the export or import named). A
   `WABOROS_COLLECTOR_WBO` file is installed by `waboros_engine_new`; one that fails these checks
   makes it fail with `WABOROS_E_INTERNAL`.
+  These checks catch mistakes, not forgery (maintainer, 2026-12-08): a thin file carries no wasm to
+  hash, so `module_sha256` is the file's own claim, and a file built from other code that claims the
+  collector's hash and has its exact interface is accepted. The collector file is trusted as the
+  loader itself is. A file with the GC heap or a subtype site is refused (step 5c review), so the
+  collector can never need itself.
 * The collector instance is made per store at first need (path 1's rule, for both paths), with the
   store's heap as its `gc.heap` import, and is never in the store's instance array.
 
@@ -1175,7 +1184,8 @@ imports (step 3's Python budget); the others already use WAT.
      runs with the switches;
    * a collector file with another `module_sha256` is refused;
    * a pytest ties `collector_wasm.c` to `collector.wasm`.
-   In step 5c (`tests/cloader/test_gc_builds.py` and ctest; Linux glibc x86-64, CI job `cloader`):
+   In step 5c (`tests/cloader/test_gc_builds.py` and ctest; Linux glibc x86-64; the no-GC build in CI jobs
+   `cloader` and `sljit`, the embedded collector in `sljit`, which has Python to write its file):
    * `cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF && cmake --build build/native-nogc
      && ctest --test-dir build/native-nogc`: 0 failures; the committed `v1-d75-small-x86_64-*`
      files get `WABOROS_E_NO_GC_BUILD`, and a `throw_ref`/`catch_all_ref`-only module runs through
@@ -1225,7 +1235,7 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 | 4b | **Guard mode end to end**: the engines follow `WABOROS_JIT_BOUNDS` (B9); the shim declares the interpreter's image non-chaining; the corpus in full (B6, Q4); `tests/cloader/test_guard.py` (the Python runtime and the C loader in one process in either install order with nested calls, faulthandler enabled after ours, a broken chain during a host call, a foreign fault as without us); CI job `sljit`: item 3's step-4 loops | implementer, then reviewer | item 3's step-4 part (three modes, both engines, `spec_diff` on the 235 files, the guard run under the GCC sanitizers); `uv run pytest tests/cloader`: 0 failures, item 4 in full; `python3 tools/check_docs.py` | Python ~250 |
 | 5a | **The heap without collection**: the structs of `instance.c` that `gc.c` needs move to `internal.h` (no behaviour change); `gc.c`'s heap (reservation, regions committed apart, growth by `heap.room`'s numbers but never collecting: a temporary state, removed by 5b), type-info, exception and function-type records with the tid map, the context's GC words (heap, services, RTTs, `IS_SUBTYPE`), the seven services behind `dispatch`, the allocating constant expressions, exceptions in the heap (status 14 read at once, C2), handles and references at the API (`waboros_rooted`, `_ref_kind`, `_ref_release`, `waboros_exception_payload`), the heap's reservation for guard instances (B3); `collector_wasm.c` and path 1 (C3) for `is_subtype`; `WABOROS_E_NO_COLLECTOR` for a heap module in an engine with neither a compiler nor a collector; `Tab.refs` written (read by 5b's roots); the reader keeps the subtype bit, RTTs, thrown tags, the stack-map offset and each segment's type; `tests/cloader/step5.py`, `step5.txt` and `test_step5_files.py` replace step 3's files; the shim's GC values | jit-engineer, then reviewer | `uv run python -m tests.cloader.step5` gives 260 files; for b in guard, explicit and auto, both engines: `WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e $(cat tests/cloader/step5.txt)`: pass 64 229, fail 0, skip 1 233 (walk check on the Python side only, A7); item 3's `spec_diff` on the whole list, guard and explicit, both compilers, both ways: empty; `cmake --build build/native && ctest --test-dir build/native`; `uv run pytest -q tests/cloader`; the GCC `address,undefined` library on the guard list run; `python3 tools/check_docs.py` | C ~850, Python ~200 |
 | 5b | **The walk and the collection**: the walk and its check (`WABOROS_JIT_WALK_CHECK=1` in `dispatch`), roots, the collection through the collector (batches through `ROOTS`, the store lost from `begin` to the write-back), the host values freed, `WABOROS_JIT_GC_STRESS` and `_POISON`, `dispatch` step 7, the lost-store refusals, `waboros_debug_get` (C1); `test_runtime.py`'s GC rows and the exit-record test (A9), adapted as C8. The handle map is rebuilt from the handle table after each collection (`handles_rehash`). Any heap check starts from the roots, never by scanning from `OBJ`: a constant expression that fails after its allocation leaves an object without a header below the cursor, as in Python | jit-engineer, then reviewer | item 3's step-5 part in full (the three modes with the walk check, the switches on `gc/` and `exceptions/`: pass 905, `spec_diff`, the GCC sanitizers); `uv run pytest -q tests/cloader`; ctest; `python3 tools/check_docs.py` | C ~550, Python ~450 |
-| 5c | **The three GC builds**: `waboros_engine_set_collector` and its checks (C4), `WABOROS_COLLECTOR_WBO` through `file(READ … HEX)`, `WABOROS_WITH_GC=OFF` (C5, C6), `tests/cloader/collector.py`, the shim's `WABOROS_CLOADER_COLLECTOR` (C11), `test_gc_builds.py`, the tie of `collector_wasm.c` to `collector.wasm`; CI job `cloader` builds and tests the no-GC and embedded-collector builds on Linux x86-64 | jit-engineer, then reviewer | item 6 (step 5c's commands); items 3 and 4 still pass; `python3 tools/check_docs.py` | C ~150, CMake ~50, Python ~120, CI ~40 |
+| 5c | **The three GC builds**: `waboros_engine_set_collector` and its checks (C4), `WABOROS_COLLECTOR_WBO` through `file(READ … HEX)`, `WABOROS_WITH_GC=OFF` (C5, C6), `tests/cloader/collector.py`, the shim's `WABOROS_CLOADER_COLLECTOR` (C11), `test_gc_builds.py`, the tie of `collector_wasm.c` to `collector.wasm`; CI: job `cloader` builds and tests the no-GC build on Linux x86-64, job `sljit` both builds (the embedded collector's file is written by Python) | jit-engineer, then reviewer | item 6 (step 5c's commands); items 3 and 4 still pass; `python3 tools/check_docs.py` | C ~150, CMake ~50, Python ~120, CI ~40 |
 | 6 | Linux aarch64 (native, QEMU with BTI), mixed stores, `make_files.py`, the committed files, CoreMark (`run_coremark_jit.py` takes a `.wbo`), sanitizers, fuzz job; the `ms_abi` Win64 test | runner + jit-engineer, then reviewer | items 3, 5, 7, 8, 9 on Linux, both architectures | C ~200, Python ~150, CI ~120 |
 | 6.1 | Build sizes | runner | a BENCHMARKS.md section; Open question 1 answered from it | tools ~40 |
 | 7 | macOS x86-64 and arm64 (`os_posix.c`'s Apple parts) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both macOS runners | C ~300, CI ~30 |
@@ -1715,3 +1725,44 @@ When approved and implemented:
   tests/cloader` 96 passed, 1 skipped; `pytest -n 4` 1 635 passed, 122 skipped; ctest 12/12; the GCC sanitizer
   build's `ctest -R loader_` 8/8 and the runtime tests through it 61 passed, no report. Step 5b in all: C
   +670/−85, Python +452/−8.
+* 2026-12-08: step 5c done, and with it step 5 (Linux glibc x86-64): `waboros_engine_set_collector` (path 2 at
+  run time) loads the file and checks it as C4 (`module_sha256` and the import read from the inventory dump, the
+  four exports' types from the module), then keeps it in the engine; `-DWABOROS_COLLECTOR_WBO=<file>` has CMake
+  write `collector_wbo.c` in the build directory (`file(READ … HEX)`, rewritten only when it changes, the file a
+  configure dependency), which `waboros_engine_new` installs, failing with `WABOROS_E_INTERNAL` ("the embedded GC
+  collector: …") when it does not pass; `-DWABOROS_WITH_GC=OFF` builds neither `gc.c` nor `collector_wasm.c`, a
+  `heap` 1 file gets `WABOROS_E_NO_GC_BUILD` after steps 1-6 (never compiled when fat, C5), and `instance.c`'s
+  stubs answer "none" (C6; the walk check checks nothing there); CMake refuses `WABOROS_COLLECTOR_WBO` without GC.
+  `tests/cloader/collector.py` writes the collector file; `WABOROS_CLOADER_COLLECTOR=<file>|embedded` (C11);
+  `test_gc_builds.py` (item 6, the other builds in a child); ctest `loader_check_no_gc` (the committed small files)
+  in the no-GC build, where `loader_check_committed` takes the host files only; CI: `cloader` builds and tests
+  the no-GC build on Linux x86-64, `sljit` builds both other builds and runs the switch runs with both collector
+  sources. Numbers: the no-GC build's ctest 10/10 (the four small files refused, "built without GC"); the
+  embedded build's ctest 9/9; `gc/` and `exceptions/` under stress, poison and the walk check, guard and explicit,
+  both engines, with the collector file at run time and embedded: pass 905, fail 0, skip 3 each (8 runs); a
+  build embedding another module's file: `waboros_run` exits 2 (the engine refused); the default build: ctest
+  12/12, the GCC sanitizer build's `ctest -R loader_` 8/8, command 2 in guard mode on both engines pass 64 229,
+  fail 0, skip 1 233; `pytest tests/cloader` 99 passed, 1 skipped; `pytest -n 4` 1 638 passed, 122 skipped.
+  Size: C +154/−7, CMake +36/−3, Python +154/−2, CI +23.
+* 2026-12-08: step 5c review fixes. B1: in the build without GC a fat `heap` 1 file whose own code fails steps
+  2-6 is compiled (D18) and its output was refused as `WABOROS_E_INTERNAL` ("the compiler's output is refused:
+  built without GC"); the second pass now returns `WABOROS_E_NO_GC_BUILD` unchanged, and C5's text says so
+  (for the maintainer). B2, an interpreter crash: a supplied file of the collector's shape claiming its
+  `module_sha256` but with the heap or a subtype site made `collector()` recurse; `waboros_engine_set_collector`
+  now refuses a module with `heap` or `subtype` 1 (after the `module_sha256` check). R1, a use-after-free: the
+  engine's collector is never replaced once a store has taken it (`collector_used`, set where the module is read
+  under the engine lock): `WABOROS_E_ARG`, documented in `waboros.h`. R2: `tests/cloader/collector.py` writes an
+  explicit-mode collector by default (`--bounds guard` for the other; a guard one installs the handler when it is
+  loaded, so an embedded one would make `waboros_engine_new` fail where guard mode is unavailable), so CI embeds
+  and supplies the explicit one; `waboros_run` prints the engine's error. R4: `test_gc_builds.py` refuses a wrong
+  export type, a non-function export, no import, a non-memory import, an i64 heap, two imports, the heap and a
+  subtype site; the collector in use; the aarch64 small files in the no-GC build (thin: step 5; fat:
+  `E_NO_GC_BUILD`); and a second, tiny build (`waboros_run` only, about 1 s) embedding another module's file:
+  no engine, exit 2 with the message. Nits: an empty `WABOROS_COLLECTOR_WBO` file stops CMake; ctest
+  `loader_check_no_gc` fails on any refusal with a step; the embedded failure clears `check` and `section`.
+  Numbers: ctest 12/12 (default), 10/10 (no GC), 9/9 (embedded); `test_gc_builds.py` 13 passed; the reviewer's
+  t1 (no-GC build: x86-64 small files and fat aarch64 ones `E_NO_GC_BUILD`, thin aarch64 refused at step 5), t2
+  (every wrong shape refused with its reason; a well-shaped module claiming the hash is accepted, which only the
+  hash could tell) and t3 (refused, no crash); command 3 with the explicit collector file at run time and
+  embedded, guard and explicit, both engines: 905 passed each (8 runs); `pytest -n 4` 1 648 passed, 122 skipped;
+  ruff, pyright and `check_docs` clean.

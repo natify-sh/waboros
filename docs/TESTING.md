@@ -157,6 +157,15 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   A9) with the WAT of those files, adapted as S0017 C8: no Python patching (the collector is the nested
   entry under stress; instances never leave a store), the counts read with `waboros_debug_get` (tests only,
   `internal.h`): collections, ROOTS batches and words, the heap's halves and the exit record.
+  S0017 step 5c, the three GC builds (item 6): `tests/cloader/collector.py` writes the collector as a thin
+  `.wbo`; `WABOROS_CLOADER_COLLECTOR=<file>` gives the `cloader-*` engines no compiler and that file
+  (`waboros_engine_set_collector`), `=embedded` the build's `-DWABOROS_COLLECTOR_WBO` file; `gc/` and
+  `exceptions/` run under stress and poison both ways. `test_gc_builds.py` checks the supplied file (another
+  `module_sha256` refused) and runs `build/native-nogc` (`-DWABOROS_WITH_GC=OFF`: the committed small
+  files, a heap module, refused with `WABOROS_E_NO_GC_BUILD`, fat ones too; a `throw_ref`-only module runs)
+  and `build/native-cwbo` in a child process; ctest `loader_check_no_gc` in the no-GC build. CI: the
+  `cloader` job builds and tests the no-GC build on Linux x86-64; the `sljit` job builds both, and runs
+  `test_gc_builds.py` and the switch runs with both collector sources.
   `test_entry_bytes.py` ties `native/loader/entry.c` to `entry.py`; `test_store.py` checks the one-thread
   rule, deep recursion (trap 5 on the main thread and a 256 KiB thread) and `waboros_store_interrupt`;
   ctest `loader_entry` runs `entry` and `sp_stub` on hand-assembled C entries.

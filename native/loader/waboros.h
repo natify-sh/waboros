@@ -119,6 +119,12 @@ enum { WABOROS_REF_STRUCT, WABOROS_REF_ARRAY, WABOROS_REF_I31, WABOROS_REF_EXN }
 uint64_t waboros_rooted(waboros_store *, uint64_t handle);        /* its object's current word; 0: none */
 int waboros_ref_kind(waboros_store *, uint64_t handle);           /* WABOROS_REF_*; -1: none */
 void waboros_ref_release(waboros_store *, uint64_t handle);       /* an unknown handle: no effect */
+/* Path 2 of the GC collector (C4): a collector .wbo for this engine's architecture, loaded at once and
+ * checked: its module_sha256 is collector.wasm's, its exports and import are the collector's, and it
+ * uses neither the GC heap nor a subtype site, else WABOROS_E_REFUSED. A module with the heap then needs
+ * no compiler. Supply it before any store needs a collector: after that, WABOROS_E_ARG (the collector
+ * is never replaced while stores use it). WABOROS_E_NO_GC_BUILD without GC. */
+int waboros_engine_set_collector(waboros_engine *, const uint8_t *wbo, size_t n, waboros_error *e);
 /* After WABOROS_E_EXCEPTION (`tag`, `npayload` in the error): the payload's slots, kept until the
  * next waboros_call; WABOROS_E_ARG with none kept or n < npayload (C2). */
 int waboros_exception_payload(waboros_store *, uint64_t *slots, size_t n);

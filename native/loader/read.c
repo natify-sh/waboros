@@ -1394,6 +1394,13 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	L->step = "4";
 	parse_header(L);
 	payloads(L);
+#if !WABOROS_WITH_GC
+	if (L->heap) { /* C5: after steps 1-6, before the copy is adopted; never compiled (no step) */
+		L->err->code = WABOROS_E_NO_GC_BUILD;
+		cpy(L->err->msg, sizeof L->err->msg, "built without GC");
+		longjmp(L->jb, 1);
+	}
+#endif
 	/* the whole file passed: adopt the copy of its compiler string, mapped executable (W^X: copied into
 	 * memory of our own, never mapped from the file; "Loading", Trampolines) */
 	if (L->cur_ok) {
@@ -1579,6 +1586,18 @@ int waboros_engine_new(const waboros_compiler *c, waboros_engine **out, waboros_
 		return e->code;
 	}
 #endif
+#if defined(WABOROS_RUNTIME) && WABOROS_WITH_GC && WABOROS_COLLECTOR_EMBEDDED
+	if (waboros_engine_set_collector(g, waboros_collector_wbo, waboros_collector_wbo_n, e) != WABOROS_OK) {
+		char m[sizeof e->msg]; /* path 2 at build time (C4): a bad embedded file is the build's failure */
+		cpy(m, sizeof m, e->msg);
+		waboros_engine_free(g);
+		memset(e, 0, sizeof *e);
+		e->code = WABOROS_E_INTERNAL;
+		cpy(e->msg, sizeof e->msg, "the embedded GC collector: ");
+		cpy(e->msg + strlen(e->msg), sizeof e->msg - strlen(e->msg), m);
+		return e->code;
+	}
+#endif
 	*out = g;
 	return WABOROS_OK;
 }
@@ -1614,7 +1633,9 @@ int waboros_module_load(waboros_engine *eng, const uint8_t *b, size_t n, waboros
 	memset(e, 0, sizeof *e);
 	memset(&fz, 0, sizeof fz);
 	st = load_strict(eng, b, n, out, e, &fat, &fz);
-	if (st == WABOROS_OK || st == WABOROS_E_NOT_OURS || st == WABOROS_E_RESOURCE || !fz.has_wasm || !strcmp(e->check, "1b")) return st;
+	if (st == WABOROS_OK || st == WABOROS_E_NOT_OURS || st == WABOROS_E_RESOURCE || st == WABOROS_E_NO_GC_BUILD || !fz.has_wasm ||
+	    !strcmp(e->check, "1b"))
+		return st;
 	/* a fat file is never refused for steps 2-6 (D18): compile its wasm, read the result the same way */
 	if (!eng->has_comp) {
 		e->code = WABOROS_E_NEEDS_COMPILER;
@@ -1628,7 +1649,9 @@ int waboros_module_load(waboros_engine *eng, const uint8_t *b, size_t n, waboros
 	memset(e, 0, sizeof *e);
 	st = load_strict(eng, cb, cn, out, e, &fat, &fz);
 	eng->comp.release(eng->comp.self, cb);
-	if (st != WABOROS_OK && st != WABOROS_E_RESOURCE) {
+	/* a build without GC refuses the compiled module like any heap file (C5): the loader has no wasm
+	 * parser, so a fat file whose own code fails steps 2-6 is compiled first (D18) */
+	if (st != WABOROS_OK && st != WABOROS_E_RESOURCE && st != WABOROS_E_NO_GC_BUILD) {
 		char m[sizeof e->msg];
 		cpy(m, sizeof m, e->msg);
 		e->code = WABOROS_E_INTERNAL;

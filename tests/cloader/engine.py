@@ -13,7 +13,9 @@ the C loader returns, and host values (`ExternRef`, `HostRef`) as host words; a 
 an exception the C loader returns is a handle (S0017 step 5), seen as an `OpaqueRef` of its kind and
 released at once."""
 
+import os
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, cast
 
 from tests.cloader import shim
@@ -121,7 +123,12 @@ class CloaderEngine:
     def __init__(self, target: str) -> None:
         self.target = target
         self.py = TargetEngine(target)  # the front end and the compiler (TargetEngine.load)
-        self.eng = shim.Engine(target)
+        # C11: with WABOROS_CLOADER_COLLECTOR the engine has no compiler; the collector is that file
+        # (path 2 at run time) or, with `embedded`, the build's WABOROS_COLLECTOR_WBO
+        coll = os.environ.get("WABOROS_CLOADER_COLLECTOR")
+        self.eng = shim.Engine(None if coll else target)
+        if coll and coll != "embedded":
+            self.eng.set_collector(Path(coll).read_bytes())
         self.store = shim.Store(self.eng)
 
     def load(self, wasm: bytes) -> Module:

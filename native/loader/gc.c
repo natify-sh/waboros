@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "sha256.h"
 
 #define PAGE ((uint64_t)1 << 16)
 #define S0 ((uint64_t)1 << 20)    /* the first semispace size (D61) */
@@ -428,6 +429,7 @@ static int collector(waboros_store *s, waboros_error *e) {
 	if (s->coll) return WABOROS_OK;
 	os_lock(g->lock);
 	mod = g->collector;
+	if (mod) g->collector_used = 1; /* read and marked as one step: never replaced while used (R1) */
 	os_unlock(g->lock);
 	if (!mod) {
 		uint8_t *out = NULL;
@@ -448,12 +450,13 @@ static int collector(waboros_store *s, waboros_error *e) {
 			return fail(e, code, t);
 		}
 		os_lock(g->lock);
-		if (g->collector) { /* another store's thread was first: keep one */
+		if (g->collector) { /* another store's thread or a supplied file was first: keep one */
 			waboros_module_unref(mod);
 			mod = g->collector;
 		} else {
 			g->collector = mod;
 		}
+		g->collector_used = 1;
 		os_unlock(g->lock);
 	}
 	return waboros_inst_make(s, mod, NULL, 1, &s->coll, e);
@@ -1205,5 +1208,71 @@ int waboros_debug_get(waboros_store *s, const waboros_instance *in, waboros_debu
 	d->entry_saved = rt ? rt->entry_saved : 0;
 	d->code = in ? (uint64_t)(uintptr_t)in->mod->code : 0;
 	d->lost = s->gc_lost;
+	return WABOROS_OK;
+}
+
+/* ---------------------------------------------------------------- path 2: a supplied collector (C4) */
+static int collector_refused(waboros_module *m, waboros_error *e, const char *msg) {
+	waboros_module_free(m);
+	memset(e, 0, sizeof *e);
+	return fail(e, WABOROS_E_REFUSED, msg);
+}
+
+int waboros_engine_set_collector(waboros_engine *g, const uint8_t *wbo, size_t n, waboros_error *e) {
+	static const struct {
+		const char *name;
+		uint32_t np, nr;
+		uint8_t t[4];
+	} X[4] = {{"begin", 4, 0, {0x7F, 0x7F, 0x7F, 0x7F}}, {"roots", 1, 0, {0x7F}}, {"finish", 0, 1, {0x7F}},
+	          {"is_subtype", 2, 1, {0x7E, 0x7E, 0x7F}}};
+	static const char HEAP[] = "\nimport 0 \"gc\" \"heap\" memory min=";
+	waboros_module *m, *old;
+	waboros_sha256 h;
+	uint8_t d[32];
+	char hex[65];
+	const char *imp, *end;
+	uint32_t k, i;
+	int code;
+	memset(e, 0, sizeof *e);
+	os_lock(g->lock);
+	k = g->collector_used;
+	os_unlock(g->lock);
+	if (k) return fail(e, WABOROS_E_ARG, "the engine's GC collector is in use: supply it before any store needs it");
+	if ((code = waboros_module_load(g, wbo, n, &m, e)) != 0) return code;
+	waboros_sha256_init(&h); /* the dump's first line: "header <module_sha256> ..." */
+	waboros_sha256_update(&h, waboros_collector_wasm, waboros_collector_wasm_n);
+	waboros_sha256_final(&h, d);
+	for (k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", d[k]);
+	if (strncmp(m->dump, "header ", 7) || strncmp(m->dump + 7, hex, 64))
+		return collector_refused(m, e, "not the GC collector: module_sha256 differs");
+	if (m->heap || m->subtype) /* collector.wasm uses neither: it must never need a collector itself (B2) */
+		return collector_refused(m, e, "not the GC collector: it uses the GC heap or a subtype site");
+	for (k = 0; k < 4; k++) {
+		uint32_t kind, f;
+		const Ty *t;
+		int ok = !waboros_mod_export(m, X[k].name, strlen(X[k].name), &kind, &f) && kind == WABOROS_EXTERN_FUNC;
+		t = ok ? &m->ty[m->ftidx[f]] : NULL;
+		ok = ok && t->np == X[k].np && t->nr == X[k].nr;
+		for (i = 0; ok && i < X[k].np + X[k].nr; i++) ok = (i < t->np ? t->v[i] : t->w[i - t->np]).k == X[k].t[i];
+		if (!ok) {
+			char msg[64];
+			snprintf(msg, sizeof msg, "not the GC collector: the export %s", X[k].name);
+			return collector_refused(m, e, msg);
+		}
+	}
+	imp = strstr(m->dump, HEAP); /* one import, gc.heap, an unshared i32 memory: its dump line */
+	end = imp ? strchr(imp + 1, '\n') : NULL;
+	if (m->nimports != 1 || !end || end - imp < 16 || strncmp(end - 15, " a64=0 shared=0", 15))
+		return collector_refused(m, e, "not the GC collector: its import is not gc.heap, an i32 memory");
+	os_lock(g->lock);
+	if (g->collector_used) { /* a store took the collector meanwhile */
+		waboros_module_unref(m);
+		os_unlock(g->lock);
+		return fail(e, WABOROS_E_ARG, "the engine's GC collector is in use: supply it before any store needs it");
+	}
+	old = g->collector;
+	g->collector = m;
+	if (old) waboros_module_unref(old);
+	os_unlock(g->lock);
 	return WABOROS_OK;
 }
