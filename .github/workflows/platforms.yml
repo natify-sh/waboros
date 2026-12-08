@@ -153,7 +153,8 @@ jobs:
         run: |
           if ! docker run --rm --platform linux/arm/v7 arm32v7/busybox true; then
             echo "::warning::this runner cannot run 32-bit ARM: armv7l skipped"
-            echo "CIBW_ARCHS=${CIBW_ARCHS/armv7l/}" >> "$GITHUB_ENV"
+            archs=$(echo ${CIBW_ARCHS/armv7l/})  # unquoted: no stray space, which cibuildwheel reads as an empty arch
+            echo "CIBW_ARCHS=$archs" >> "$GITHUB_ENV"
           fi
       # cibuildwheel comes from uv.lock (dev group); the host needs nothing else
       - run: uv run --only-group dev cibuildwheel ci/harness --platform ${{ matrix.platform }} --output-dir wheelhouse
