@@ -144,6 +144,11 @@ and the fault handler. The first row is Linux glibc x86-64.
   in step 9, each when item 3 in guard mode passes in CI on that row. `WABOROS_GUARD` defaults to
   ON on Linux x86-64. Elsewhere it has no effect yet, and guard files are refused at step 5
   while explicit files run.
+* **Linux glibc aarch64** (A8, step 6a): the handler's code exists under `__linux__ &&
+  (__x86_64__ || __aarch64__) && __GLIBC__` from step 6a, and ctest and the guard-mode runs
+  exercise it with `-DWABOROS_GUARD=ON` named explicitly. `WABOROS_GUARD` stays OFF by default
+  on aarch64 in step 6a. A separate commit turns it ON there once CI job `arm64` has passed item 3
+  in guard mode, and records that run's id in "Changes" (D47 rule 3; maintainer, 2026-12-08).
 * The DECISIONS.md record that D47 (d) asks for ("the decision record says so") is D76, written at
   approval.
 * **Linux musl** comes under **exception (c)**: it reuses `os_posix.c` with no line of its own
@@ -158,7 +163,7 @@ and the fault handler. The first row is Linux glibc x86-64.
 | row | per-OS code | exception | CI |
 |---|---|---|---|
 | Linux glibc x86-64 | `os_posix.c`: `mmap`/`mprotect`, `pthread_mutex`, `pthread_getattr_np`, `sigaction(SIGSEGV)`; on the main thread of every Linux row, the top of `[stack]` in `/proc/self/maps` minus `RLIMIT_STACK` (`_stack_bounds`) | the first row | `ci.yml` `cloader` (new), `ubuntu-latest` |
-| Linux glibc aarch64 | the same file; `__builtin___clear_cache`, `PROT_BTI` when `AT_HWCAP2` has BTI, the PC from `uc_mcontext.pc` | per architecture | `arm64` native, `jit` (QEMU `-cpu max`, BTI) |
+| Linux glibc aarch64 | the same file; `__builtin___clear_cache`, `PROT_BTI` when `AT_HWCAP2` has BTI, the PC from `uc_mcontext.pc` | per architecture | `ci.yml` `arm64` native; `arm64-bti` (QEMU `-cpu max`, BTI enforced) |
 | macOS x86-64 | `os_posix.c` (Apple parts): stack bounds from `pthread_get_stackaddr_np`/`_stacksize_np` and the main thread's rlimit; the handler on `SIGSEGV` and `SIGBUS` | (a) for memory and stack bounds (`pthread_getattr_np` does not exist); (d) for the handler | `platforms.yml` `macos-26-intel` |
 | macOS arm64 | as above, plus `MAP_JIT` with `pthread_jit_write_protect_np` around every code write, `sys_icache_invalidate`, the PC by `arm_thread_state64_get_pc` | (a): Apple silicon refuses executable pages without `MAP_JIT` (R2); (d) for the handler | `platforms.yml` `macos-26` |
 | Windows x64 | `os_windows.c`: `VirtualAlloc`/`VirtualProtect`/`VirtualFree`, `SRWLOCK`, `GetCurrentThreadStackLimits`, the Win64 `entry`; the vectored handler with CET continuation targets | (a) for memory, locks, stack bounds and `entry` (no `mmap`; a Windows host calls in Win64); (d) for the handler | `platforms.yml` `windows-latest` |
@@ -226,8 +231,19 @@ sljit part and its tests are behind `WABOROS_SLJIT`. S0016's contract holds:
 | `WABOROS_GUARD` | ON on the guard rows verified in CI ("Rows") | the fault handler; OFF: `BOUNDS_GUARD` files refused at step 5 |
 | `WABOROS_COLLECTOR_WBO` | empty | a collector `.wbo` embedded with `file(READ … HEX)` |
 | `WABOROS_SLJIT` | `WABOROS_WITH_COMPILER` or a top-level build | S0016's `waboros_sljit` and its tests |
+| `WABOROS_FUZZ` | OFF | the libFuzzer target `waboros_fuzz_read` (item 9; A7), linked with `-fsanitize=fuzzer` |
 
-* Sanitizer and fuzzing flags come from the top-level command line (`CMAKE_C_FLAGS`).
+* Sanitizer and fuzzing flags come from the top-level command line (`CMAKE_C_FLAGS`). For the
+  fuzzer this is `-fsanitize=fuzzer-no-link,address,undefined` (Clang): libFuzzer's `main` is
+  linked into `waboros_fuzz_read` alone, never into the other programs (A7).
+* **The Win64 test build** (A6, step 6c; Linux x86-64, GCC or Clang, tests only): a static library
+  `waboros_loader_win64`, the loader's sources compiled with `WABOROS_TEST_WIN64`. It runs the
+  `win64` convention on Linux: `entry.c` maps the Win64 `entry` bytes (tied to
+  `x86_64.runtime("win64")` by `test_entry_bytes.py`), `waboros_enter` calls them through an
+  `__attribute__((ms_abi))` pointer, the reader takes the `win64` record as the running one (as
+  on Windows x64), and `dispatch` is `ms_abi`. The ctest `loader_link_win64` runs
+  `tests/loader/test_link.c` against it on the committed host file. It is what step 8 runs on
+  Windows, before step 8.
 * Compilers: GCC and Clang on Linux (musl: Alpine's GCC), Apple Clang, MSVC on Windows (the
   runners' defaults), and the NDK's Clang through CMake's Android toolchain file (step 9).
   Step 0 confirms that CMake accepts `C_STANDARD 99` with MSVC, with clang-cl as the fallback.
@@ -910,8 +926,15 @@ instance's roots registered (B6).
 * The loader **copies** `.text` into anonymous memory it maps itself and never maps `PROT_EXEC` from the
   artifact file (ARTIFACT.md, "Artifact format"): the offset 4096 is not page-aligned on 16 KiB-page
   kernels, and Android forbids executing app-writable files.
-  * Linux: `mprotect`; on aarch64 `__builtin___clear_cache` and `PROT_BTI` when `AT_HWCAP2` has
-    BTI.
+  * Linux: `mprotect`; on aarch64 `__builtin___clear_cache` after the read-execute flip (as
+    `ExecMem.seal`), and `PROT_BTI` when `AT_HWCAP2` has BTI (bit 17, as `execmem._prot_bti`).
+    One function maps all executable memory, so this covers the runtime's `entry`, the
+    trampoline copies of a file's blob and a module's `.text`. The flush is resolved at **link
+    time** (libgcc.a's `__aarch64_sync_cache_range` or compiler-rt's `__clear_cache`, linked
+    statically). LESSONS 163 is about a run-time lookup, which C never does, so C needs no flush
+    routine of its own. Checked (A10): `readelf --dyn-syms` of `waboros_run` and of the shared
+    library shows no undefined `__clear_cache`. From step 6a, on every aarch64 Linux row (not only
+    musl), a ctest runs code written twice at one address and requires the second version.
   * macOS arm64: `MAP_JIT`, with `pthread_jit_write_protect_np(0)` and `(1)` around each write,
     then `sys_icache_invalidate`. A signed binary would need the `allow-jit` entitlement; the CI
     binaries are unsigned.
@@ -960,7 +983,14 @@ instance's roots registered (B6).
   acquire loads and writers store them with release stores (GCC/Clang `__atomic` builtins; plain
   moves on x86-64, the barriers aarch64 needs; C11 atomics wait for D58). An entry whose `lo` is 0
   is skipped, and the scan goes on after a fault point is not found in an area, so a reader that
-  pairs a freed `lo` with a reused slot's new `hi` never hides the real area.
+  pairs a freed `lo` with a reused slot's new `hi` never hides the real area. A removal stores
+  `hi` 0 with a release store and ends with a full fence (`__atomic_thread_fence(__ATOMIC_SEQ_CST)`,
+  A11; the 4a reviewer's barrier before munmap), so no core can see the entry live after its area
+  is unmapped and reused. On x86-64 the fence is an `mfence`; the Python runtime has none (its
+  writes go through ctypes), and the fence changes nothing it can observe.
+* **The PC and the fault address on Linux aarch64** (step 6a): `uc_mcontext.pc` is read and
+  written, and the fault address is `si_addr`, as `aarch64/abi.py` `fault_handler` (`UC_PC`).
+  x18 is never written.
 * **`broken`**, the rule checked at every entry and after a host call (after `guard.broken`):
   * our handler is the current action of each signal: intact;
   * `SIG_DFL` or `SIG_IGN`: broken;
@@ -1017,7 +1047,16 @@ instance's roots registered (B6).
     tests.cloader.collector OUT.wbo`, the target and bounds mode of the environment); step 6's
     `make_files.py` reuses it.
   * `cloader-mixed-<arch>` (Linux glibc) alternates `jit-<arch>` and `jit-sljit-<arch>` modules in
-    one store.
+    one store (A4, step 6b). Within one engine, the spec file's modules are compiled alternately
+    in the order of their `module` commands: the first by `jit-<arch>`, the second by
+    `jit-sljit-<arch>`, and so on. `spectest` is always `jit-<arch>`'s. There is one alternation
+    only: no run with the order flipped (maintainer, 2026-12-08). The two compiler strings give
+    two trampoline copies, so cross-compiler calls take S0015's C path and same-compiler calls
+    D71's switch. It has no expected-failures file, and `spec_diff` against `jit-<arch>` through
+    files must be empty both ways.
+  * **The host's target** (step 6a): the shim registers `cloader-jit-<arch>` and
+    `cloader-jit-sljit-<arch>` for the host's architecture (x86-64 or aarch64), and the tests of
+    `tests/cloader/` compile with the host's target (`shim.HOST`) instead of `jit-x86_64`.
 * **The refusal corpus** (`tests/cloader/test_corpus.py`, in-process):
   * the cases: every whole-file case of `tests/artifact/test_refuse.py`, `test_strict.py` and
     `test_review.py`; every truncation of the D75 small files (P1) and of a GC module; 3 000 byte
@@ -1045,10 +1084,34 @@ instance's roots registered (B6).
 * **`waboros_run`** (C, no Python in the process): `waboros_run FILE.wbo EXPORT [ARGS…]
   [--wiring] [--collector F.wbo] [--expect-trap N] [--guard]`, and `--dump` / `--check FILE…`.
   `--wiring` supplies CoreMark's imports, as `tools/run_coremark_jit.py` does: `wiring.millis` (a
-  monotonic clock in ms) and `wiring.print(ptr, len)` (bytes of the memory to stdout). Its
-  files are written earlier in the same job by `tests/cloader/make_files.py` (about 60 lines,
-  step 6), with each row's Python target: CoreMark, `tests/cloader/traps.wat` (one export per
+  monotonic clock in ms) and `wiring.print(ptr, len)` (bytes of the exported `memory` to stdout). Its
+  files are written earlier in the same job by `tests/cloader/make_files.py` (about 70 lines,
+  step 6b), with each row's Python target: CoreMark, `tests/cloader/traps.wat` (one export per
   trap code), the committed files' module, and the collector.
+  * **The run mode** (A1, step 6b; it was in no earlier step's budget). The steps:
+    * load `FILE.wbo`;
+    * with `--collector F.wbo`, `waboros_engine_set_collector`;
+    * a store, then instantiation with `--wiring`'s imports (no other imports);
+    * a call of the function export `EXPORT`. Each argument is parsed as the parameter's type
+      (decimal i32/i64, and f32/f64 as C `strtod` reads them; v128 and references are refused as
+      usage). Each result is printed on its own line as `<type> <value>`, with the same types.
+    * Exit codes: 0 for success; 1 for a trap or a refused file (the status and the text on
+      stderr); 2 for usage, an unreadable file or an internal error.
+    * `--expect-trap N`: exit 0 only if the call trapped with code N, 1 otherwise.
+    * `--guard` (maintainer, 2026-12-08): the file must have `BOUNDS_GUARD` and be accepted,
+      else exit 2, so a guard run cannot quietly become an explicit one.
+  * **`traps.wat`** (A2): one function export per trap code a module raises by itself: `unreachable`,
+    integer divide by zero, integer overflow, invalid conversion, out-of-bounds memory (a load and a
+    store, each a fault point in guard mode), out-of-bounds table, null and wrong-signature
+    `call_indirect`, a null reference, and stack overflow (unbounded recursion). The expected codes
+    are the Python loader's on the same file, which `make_files.py` writes beside it.
+  * **`make_files.py`** (A3): `uv run python -m tests.cloader.make_files OUT [--target T]` (default:
+    the host's JIT target) writes thin files in both bounds modes. Names:
+    * `OUT/core.<target>-<bounds>.wbo` (CoreMark);
+    * `OUT/traps.<target>-<bounds>.wbo` and `OUT/traps.<target>-<bounds>.expect` (export, code);
+    * `OUT/small.<target>-<bounds>.wbo`. "The committed files' module" is `v1-small.wasm` compiled
+      by today's compiler: the committed set stays frozen at the D75 compiler and is run as it is;
+    * `OUT/collector.<target>-<bounds>.wbo`, through `tests/cloader/collector.py`.
 * **Later, not in this spec**: a C wast runner, with the embedded compiler.
 
 ### Runtime tests
@@ -1067,7 +1130,7 @@ imports (step 3's Python budget); the others already use WAT.
 | dead slots (D65, step 5b) | `test_gc_roots.py::test_t16_a_dead_slot_reads_null_and_its_live_neighbour_moved` (both cases), `::test_t24_t25_a_dead_local_does_not_retain` (without `WABOROS_JIT_NOLIVE`, which no file can carry, S0014 Q11) |
 | collector | `test_gc_collect.py::test_growth_doubles_never_shrinks_and_flips`, `::test_a_collector_trap_loses_the_store`, `::test_lost_store_does_not_resume_wasm`, `::test_tables_are_roots_in_batches_and_funcref_tables_are_not` |
 | threads | `test_memory64.py::test_another_thread_is_refused_while_a_host_import_runs` |
-| boundary | D71's distinctness (step 6, with mixed stores, A9): a file re-labelled with another compiler version (E1) loads with its own copy, and the two contexts' `HOST_BRIDGE` differ. The Win64 `entry` bytes and a file's `win64` bridge calling `dispatch` through an `ms_abi` function on Linux x86-64, as `tests/sljit/test_win64_bridge.py` does |
+| boundary | D71's distinctness (step 6b, with mixed stores, A9, A5): a thin file re-labelled with another compiler version (E1, by `cases.py`'s token mutation) loads beside the original in one engine with its own copy; the two instances' `HOST_BRIDGE` differ, read through `waboros_debug`'s new `host_bridge` (the instance's context word 8; C1); and a call through a funcref table from each instance into the other works. The Win64 `entry` bytes and a file's `win64` bridge calling `dispatch` through an `ms_abi` function on Linux x86-64 (step 6c, A6): the test build `waboros_loader_win64` and ctest `loader_link_win64` ("CMake"), not a patch of the context words as in `tests/sljit/test_win64_bridge.py` (maintainer, 2026-12-08) |
 
 **Adaptations** (C8, step 5; Python tests that patch the runtime's internals):
 * `test_nested_entry_from_a_service`: a C service cannot be patched to enter wasm; the scenario runs
@@ -1091,7 +1154,7 @@ imports (step 3's Python budget); the others already use WAT.
    * the reader on the committed files;
    * `entry` and `sp_stub`, an add and a trap;
    * the handler's chaining (a foreign fault, a sent signal, both install orders): `loader_guard`
-     (Linux x86-64, step 4a), with `loader_link_guard`, `loader_link` on the committed guard
+     (Linux x86-64, step 4a; Linux glibc aarch64, step 6a), with `loader_link_guard`, `loader_link` on the committed guard
      host file;
    * the consumer check with `waboros::loader`.
 2. `-DWABOROS_SLJIT=OFF` with no submodule checked out builds the loader.
@@ -1102,7 +1165,10 @@ imports (step 3's Python budget); the others already use WAT.
    * `uv run python tools/spec_diff.py jit-x86_64 cloader-jit-x86_64` (Python side with
      `WABOROS_JIT_ARTIFACT=1`) both ways is empty, and likewise for each sljit engine;
    * `gc/` and `exceptions/` also with `WABOROS_JIT_GC_STRESS=1` and `WABOROS_JIT_GC_POISON=1`;
-   * Linux aarch64 native: the same for the aarch64 engines;
+   * Linux aarch64 native: the same for the aarch64 engines, on the same list `step5.txt` (A12:
+     `test_step5_files.py` asserts that `jit-aarch64` claims the same files as `jit-x86_64`); in
+     CI job `arm64`, and explicit under QEMU `-cpu max` (BTI enforced) in `arm64-bti`. Under QEMU a
+     guard run is compared by `spec_diff` only, since QEMU may tear a straddling store (D45);
    * macOS and Windows, both architectures: `cloader-jit-<arch>`, guard and explicit.
    * **Before step 5** (A7): the walk is `gc.c`'s, so `WABOROS_JIT_WALK_CHECK=1` applies to the
      Python side only.
@@ -1195,10 +1261,12 @@ imports (step 3's Python budget); the others already use WAT.
    * `uv run python -m tests.cloader.collector /tmp/coll.wbo`, then item 3's switch run on `gc/`
      and `exceptions/` with `WABOROS_CLOADER_COLLECTOR=/tmp/coll.wbo` (pass 905), and again with a
      build configured `-DWABOROS_COLLECTOR_WBO=/tmp/coll.wbo` and `WABOROS_CLOADER_COLLECTOR=embedded`.
-7. **CoreMark**: `waboros_run core.<target>.wbo setup --wiring` passes its self-check on every row.
+7. **CoreMark**: `waboros_run core.<target>-<bounds>.wbo setup --wiring` (`make_files.py`'s names,
+   A3) passes its self-check (`tools/run_coremark_jit.py --check`) on every row, in both modes.
    Its time is alternated with `tools/run_coremark_jit.py` on the same file (BENCHMARKS.md),
-   which gains a `.wbo` input in step 6.
-8. **Sanitizers** (Linux x86-64): ctest and `waboros_run` (CoreMark, the committed files,
+   which gains a `.wbo` input in step 6b. It loads the file with `artifact.load` for `--target`,
+   which defaults to the host's target.
+8. **Sanitizers** (Linux, both architectures from step 6c; A9): ctest and `waboros_run` (CoreMark, the committed files,
    `traps.wat` in both modes), built with
    `-DCMAKE_C_FLAGS="-fsanitize=address,undefined,function -fno-sanitize-recover=all"` (Clang).
    Every toolchain the loader supports runs its own sanitizers (maintainer, 2026-12-02): GCC
@@ -1208,9 +1276,14 @@ imports (step 3's Python budget); the others already use WAT.
    rows run the plain tests. The loader builds and runs with gcc, Clang (Linux and Apple), MSVC
    and musl.
    Guard mode runs with `ASAN_OPTIONS=handle_segv=0`, so ASan does not take the handler's faults.
-9. **Fuzzing**: `tests/loader/fuzz_read.c`, libFuzzer over `waboros_module_load` with a fresh
-   engine per input (no state carries from one input to the next), seeded by item 4. It runs five
-   minutes in `fuzz-nightly.yml`, never blocking.
+   On aarch64 the sanitizers run natively only (CI job `arm64`): ASan does not start under
+   qemu-user (measured 2026-12-08: a `-fsanitize=address` program dies of SIGSEGV under QEMU
+   8.2.2).
+9. **Fuzzing**: `native/tests/loader/fuzz_read.c`, libFuzzer over `waboros_module_load` with a fresh
+   engine per input (no state carries from one input to the next), seeded by item 4 (the corpus
+   writes the seeds to `build/cloader-seeds`). It is built with `-DWABOROS_FUZZ=ON` and Clang
+   (A7). It runs five minutes in `fuzz-nightly.yml` on Linux x86-64 and aarch64
+   (`ubuntu-latest`, `ubuntu-24.04-arm`), never blocking.
 10. Build sizes ("Measurements to take") recorded in BENCHMARKS.md.
 11. `python3 tools/check_docs.py`.
 
@@ -1219,8 +1292,18 @@ Every step stops and reports if it needs more than its size. P1 changes a contra
 other steps change none. A divergence from Python is a bug in one of the loaders, settled by the
 text; if the text does not settle it, the text is amended first (the working freeze: a spec or a
 decision, no bump). CLAUDE.md requires a `reviewer` after every JIT, ABI, artifact or trap change,
-so P1 and steps 2-9 but 6.1 end with one (step 6: aarch64 execution, the instruction cache, BTI, the
-Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
+so P1 and steps 2-9 but 6.1 end with one (6a: aarch64 execution, the instruction cache, BTI, the
+handler; 6b: `waboros_run`'s run mode, mixed stores, D71; 6c: the Win64 `ms_abi` test, sanitizers,
+fuzzing; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
+
+In the commands of 6a-6c, `build/native-a64` is the aarch64 cross build that `tests/sljit` and the
+shim find by ELF machine:
+`cmake -S native -B build/native-a64 -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64
+-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max;-L;/usr/aarch64-linux-gnu"
+&& cmake --build build/native-a64`. `$Q` is an aarch64 CPython under
+`qemu-aarch64 -cpu max -L /usr/aarch64-linux-gnu -0 "$0"`, as `arm64-bti`'s `qpython` (LESSONS 167),
+with `PYTHONPATH=src:.:<the venv's site-packages>`. `S5` stands for `$(cat tests/cloader/step5.txt)`
+and `GE` for `$(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)`.
 
 | step | goal | agent | acceptance | size (lines, estimated) |
 |---|---|---|---|---|
@@ -1236,7 +1319,9 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
 | 5a | **The heap without collection**: the structs of `instance.c` that `gc.c` needs move to `internal.h` (no behaviour change); `gc.c`'s heap (reservation, regions committed apart, growth by `heap.room`'s numbers but never collecting: a temporary state, removed by 5b), type-info, exception and function-type records with the tid map, the context's GC words (heap, services, RTTs, `IS_SUBTYPE`), the seven services behind `dispatch`, the allocating constant expressions, exceptions in the heap (status 14 read at once, C2), handles and references at the API (`waboros_rooted`, `_ref_kind`, `_ref_release`, `waboros_exception_payload`), the heap's reservation for guard instances (B3); `collector_wasm.c` and path 1 (C3) for `is_subtype`; `WABOROS_E_NO_COLLECTOR` for a heap module in an engine with neither a compiler nor a collector; `Tab.refs` written (read by 5b's roots); the reader keeps the subtype bit, RTTs, thrown tags, the stack-map offset and each segment's type; `tests/cloader/step5.py`, `step5.txt` and `test_step5_files.py` replace step 3's files; the shim's GC values | jit-engineer, then reviewer | `uv run python -m tests.cloader.step5` gives 260 files; for b in guard, explicit and auto, both engines: `WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e $(cat tests/cloader/step5.txt)`: pass 64 229, fail 0, skip 1 233 (walk check on the Python side only, A7); item 3's `spec_diff` on the whole list, guard and explicit, both compilers, both ways: empty; `cmake --build build/native && ctest --test-dir build/native`; `uv run pytest -q tests/cloader`; the GCC `address,undefined` library on the guard list run; `python3 tools/check_docs.py` | C ~850, Python ~200 |
 | 5b | **The walk and the collection**: the walk and its check (`WABOROS_JIT_WALK_CHECK=1` in `dispatch`), roots, the collection through the collector (batches through `ROOTS`, the store lost from `begin` to the write-back), the host values freed, `WABOROS_JIT_GC_STRESS` and `_POISON`, `dispatch` step 7, the lost-store refusals, `waboros_debug_get` (C1); `test_runtime.py`'s GC rows and the exit-record test (A9), adapted as C8. The handle map is rebuilt from the handle table after each collection (`handles_rehash`). Any heap check starts from the roots, never by scanning from `OBJ`: a constant expression that fails after its allocation leaves an object without a header below the cursor, as in Python | jit-engineer, then reviewer | item 3's step-5 part in full (the three modes with the walk check, the switches on `gc/` and `exceptions/`: pass 905, `spec_diff`, the GCC sanitizers); `uv run pytest -q tests/cloader`; ctest; `python3 tools/check_docs.py` | C ~550, Python ~450 |
 | 5c | **The three GC builds**: `waboros_engine_set_collector` and its checks (C4), `WABOROS_COLLECTOR_WBO` through `file(READ … HEX)`, `WABOROS_WITH_GC=OFF` (C5, C6), `tests/cloader/collector.py`, the shim's `WABOROS_CLOADER_COLLECTOR` (C11), `test_gc_builds.py`, the tie of `collector_wasm.c` to `collector.wasm`; CI: job `cloader` builds and tests the no-GC build on Linux x86-64, job `sljit` both builds (the embedded collector's file is written by Python) | jit-engineer, then reviewer | item 6 (step 5c's commands); items 3 and 4 still pass; `python3 tools/check_docs.py` | C ~150, CMake ~50, Python ~120, CI ~40 |
-| 6 | Linux aarch64 (native, QEMU with BTI), mixed stores, `make_files.py`, the committed files, CoreMark (`run_coremark_jit.py` takes a `.wbo`), sanitizers, fuzz job; the `ms_abi` Win64 test | runner + jit-engineer, then reviewer | items 3, 5, 7, 8, 9 on Linux, both architectures | C ~200, Python ~150, CI ~120 |
+| 6a | **Linux aarch64 execution.** `entry.c`'s AAPCS64 `entry` and `sp_stub` bytes, tied to `aarch64.runtime()` by `test_entry_bytes.py`; `os_posix.c`: `PROT_BTI` and the link-time flush (A10), the handler on Linux glibc aarch64 with the PC from `uc_mcontext.pc` and the removal fence (A11), `WABOROS_GUARD` still OFF by default there (A8); ctests on aarch64: `loader_entry` (hand code with `bti jc` pads, `sp_stub`'s sp % 16 == 0, code written twice, a pad-less C entry killed by SIGILL in a child where the CPU has BTI, after the padded run passed: LESSONS 37), `loader_link`, `loader_guard`, `loader_link_guard`; the shim's aarch64 engines and `shim.HOST` in `tests/cloader/`; `test_step5_files.py` for both architectures (A12); CI `arm64` (item 3 and item 4 in full, a build with `-DWABOROS_GUARD=ON`) and `arm64-bti` (the `loader_` ctests under the emulator, the engines explicit under `qpython`). The default turns ON on aarch64 in a separate commit, after `arm64` has passed item 3 in guard mode, with that run's id in "Changes" (A8) | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures. `build/native-a64` configured with `-DWABOROS_GUARD=ON`, then `ctest --test-dir build/native-a64`: 0 failures, and `loader_entry`, `loader_link`, `loader_guard`, `loader_link_guard` and `bti_control` among them. `readelf --dyn-syms build/native-a64/waboros_run build/native-a64/libwaboros_loader_shared.so` shows no undefined `__clear_cache`. `uv run pytest -q tests/cloader/test_entry_bytes.py tests/cloader/test_step5_files.py`. For e in `cloader-jit-aarch64`, `cloader-jit-sljit-aarch64`: `WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_BOUNDS=explicit $Q -m tests.spec.run --engine $e --json $e.json S5`: pass 64 229, fail 0, skip 1 233; `WABOROS_JIT_ARTIFACT=1 WABOROS_JIT_BOUNDS=explicit $Q -m tests.spec.run --engine jit-aarch64 --json py-a64.json S5` (and `jit-sljit-aarch64`), then `spec_diff` both ways is empty. `$Q -m pytest -q tests/cloader`: 0 failures. CI `arm64`, natively: item 3's step-5 commands with the aarch64 engines (three modes; the switches on `GE`: pass 905; `spec_diff` in guard and explicit, both compilers) and `WABOROS_JIT_REQUIRE=1 uv run pytest -q tests/cloader` (item 4 in full, guard files included). x86-64: item 3's step-5 commands unchanged. `python3 tools/check_docs.py` | C ~130 (ctest ~70), Python ~90, CMake ~15, CI ~45 |
+| 6b | **`waboros_run`, the files, CoreMark, mixed stores, D71.** `waboros_run`'s run mode with `--wiring`, `--collector`, `--expect-trap` and `--guard` (A1); `tests/cloader/traps.wat` (A2); `tests/cloader/make_files.py` (A3); `tests/cloader/test_waboros_run.py`: item 5 on the host's architecture (the committed `small` files' exports with the collector, `small` and traps of `make_files.py` against the Python loader on the same files, `--guard` on an explicit file exits 2); `cloader-mixed-<arch>` (A4); D71's test with `waboros_debug.host_bridge` (A5); `run_coremark_jit.py` takes a `.wbo` (item 7); CI `sljit` and `arm64`: the mixed loops, `make_files.py` and the `waboros_run` runs, the alternated CoreMark; a BENCHMARKS.md row | implementer (the Python and `waboros_run`) + jit-engineer (mixed stores, D71), then reviewer | `uv run python -m tests.cloader.make_files build/files`; for b in guard, explicit: `build/native/waboros_run build/files/core.jit-x86_64-$b.wbo setup --wiring > c-$b.txt && uv run python tools/run_coremark_jit.py --check c-$b.txt`; the same with `jit-aarch64` in CI `arm64`. `uv run pytest -q tests/cloader`: 0 failures (with `test_waboros_run.py` and D71's test); `$Q -m pytest -q tests/cloader/test_runtime.py`: 0 failures. For b in guard, explicit, auto: `WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-mixed-x86_64 --json m-$b.json S5`: pass 64 229, fail 0, skip 1 233; in guard and explicit, `spec_diff` against `WABOROS_JIT_ARTIFACT=1 --engine jit-x86_64` on S5 is empty both ways. `cloader-mixed-aarch64`: explicit under `$Q`, all three modes in CI `arm64`, the same numbers and `spec_diff`. CoreMark through `waboros_run` and through `run_coremark_jit.py` on the same file, alternated three times per mode, here (x86-64) and in CI `arm64` (aarch64), recorded in BENCHMARKS.md with the conditions. `ctest --test-dir build/native`: 0 failures; `python3 tools/check_docs.py` | C ~210, Python ~250, CI ~40 |
+| 6c | **The Win64 test build, sanitizers, fuzzing.** `waboros_loader_win64` and ctest `loader_link_win64`, the Win64 `entry` bytes tied to `x86_64.runtime("win64")` (A6); item 8 on both architectures, the `waboros_run` runs included (A9); `native/tests/loader/fuzz_read.c`, `WABOROS_FUZZ`, a `cloader-fuzz` job in `fuzz-nightly.yml` on `ubuntu-latest` and `ubuntu-24.04-arm` (A7) | jit-engineer, then reviewer | `cmake --build build/native && ctest --test-dir build/native`: 0 failures, `loader_link_win64` among them; `uv run pytest -q tests/cloader/test_entry_bytes.py`. `cmake -S native -B build/asan-gcc -DCMAKE_C_COMPILER=gcc -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all" && cmake --build build/asan-gcc && ctest --test-dir build/asan-gcc -R loader_`: 0 failures. With `ASAN_OPTIONS=handle_segv=0:detect_leaks=0`, `build/asan-gcc/waboros_run` passes and reports nothing on: CoreMark in both modes (self-check), the committed `small` files with the collector, and the traps in both modes with `--expect-trap`. The same with Clang `address,undefined,function` (CI `sljit`). In CI `arm64` both builds natively. `cmake -S native -B build/fuzz -DCMAKE_C_COMPILER=clang -DWABOROS_SLJIT=OFF -DWABOROS_FUZZ=ON -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address,undefined" && cmake --build build/fuzz && ASAN_OPTIONS=handle_segv=0 build/fuzz/waboros_fuzz_read -max_total_time=300 build/cloader-seeds`: no crash; `fuzz-nightly.yml` by `workflow_dispatch` completes on both runners. `python3 tools/check_docs.py` | C ~90, CMake ~30, CI ~85 |
 | 6.1 | Build sizes | runner | a BENCHMARKS.md section; Open question 1 answered from it | tools ~40 |
 | 7 | macOS x86-64 and arm64 (`os_posix.c`'s Apple parts) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both macOS runners | C ~300, CI ~30 |
 | 8 | Windows x64 and ARM64 (`os_windows.c`, the vectored handler, CET continuation targets, the Win64 `entry`; the runtime functions Windows does not build yet, `waboros_guard_nonchaining` among them, since `os_posix.c` and `instance.c` are POSIX-only) | jit-engineer, then reviewer | items 1, 3, 5, 7 on both Windows runners; a `/CETCOMPAT` build of `waboros_run` runs the guard traps on x64; an MSVC `/fsanitize=address` build runs ctest (item 8) | C ~450, CMake ~30, CI ~30 |
@@ -1249,7 +1334,8 @@ Win64 `ms_abi` test; step 7: the macOS handler, `MAP_JIT`, the PC on arm64).
   step 4), 6.1, 8 (Windows), 7 (macOS) and 9: Windows before macOS (maintainer, 2026-12-06); the
   step numbers stay as they are, so the references to them hold.
 * **Total** (estimated): about 5 760 lines of C, 1 530 of Python, 160 of CMake and 350 of CI,
-  plus P1 and P2.
+  plus P1 and P2. With step 6 re-estimated as 6a-6c (2026-12-08), this becomes about 5 990 lines
+  of C, 1 730 of Python, 205 of CMake and 395 of CI.
   This is scaled from the Python sizes: `artifact.py` 1 184, `instance.py` 1 374, and `heap.py`,
   `collect.py`, `walk.py`, `guard.py` and `execmem.py` about 1 460. C needs more lines per rule
   and has no ctypes plumbing.
@@ -1766,3 +1852,30 @@ When approved and implemented:
   hash could tell) and t3 (refused, no crash); command 3 with the explicit collector file at run time and
   embedded, guard and explicit, both engines: 905 passed each (8 runs); `pytest -n 4` 1 648 passed, 122 skipped;
   ruff, pyright and `check_docs` clean.
+* 2026-12-08: step 6's plan approved by the maintainer, with amendments A1-A12 (docs only, before
+  any code). A1: `waboros_run`'s run mode (argument and result format, exit codes 0/1/2,
+  `--expect-trap N`; `--guard` requires a `BOUNDS_GUARD` file that is accepted, else exit 2). A2:
+  `traps.wat`, with the Python loader's codes as the oracle. A3: `make_files.py`'s command and file
+  names (`core.<target>-<bounds>.wbo`; "the committed files' module" is `v1-small` from today's
+  compiler). A4: `cloader-mixed-<arch>` alternates once (no flipped run). A5: D71's test, with
+  `waboros_debug.host_bridge`. A6: the `ms_abi` test is the test build `waboros_loader_win64` with
+  ctest `loader_link_win64` (option A), not a patch of the context words. A7: `WABOROS_FUZZ` and
+  `fuzzer-no-link`; fuzzing on both architectures. A8: the handler's code on Linux glibc aarch64
+  from step 6a, with `WABOROS_GUARD` OFF by default there until a separate commit records CI
+  `arm64`'s item-3 guard run (D47 rule 3). A9: item 8 on both architectures, aarch64 natively only
+  (ASan does not start under qemu-user). A10: the flush is resolved at link time, checked by
+  `readelf --dyn-syms`, and the code-written-twice ctest runs on every aarch64 Linux row. A11: a fence
+  after a registry removal. A12: `step5.txt` serves both architectures. The Rows table's CI cell for
+  Linux glibc aarch64 now names `arm64` and `arm64-bti` (QEMU `-cpu max`), not `jit`.
+  Step 6 is split into 6a (aarch64 execution, BTI, the flush, the handler), 6b (`waboros_run`,
+  the files, CoreMark, mixed stores, D71) and 6c (the Win64 test build, sanitizers, fuzzing), each
+  followed by a reviewer. **Over its estimate**: step 6 was C ~200, Python ~150, CI ~120, and is now
+  C ~430, Python ~350, CMake ~45, CI ~165. The main cause is `waboros_run`'s run mode ("The
+  harness"), which no earlier step had in its budget. Base numbers before step 6 (2026-12-08):
+  * CI `cloader (ubuntu-24.04-arm)` ctest 9/9, with no execution test on aarch64
+    (`waboros_runtime_get` returns none there);
+  * CI `arm64`: `pytest tests/cloader` 14 passed, 96 skipped (no aarch64 engines); the Python
+    loader on aarch64 passes 64 229 and skips 1 233 in every mode, through files included;
+    CoreMark `jit-aarch64` from wasm: guard about 19 500 it/s, explicit about 17 300;
+  * here, a cross build of `native/` for aarch64 under QEMU 8.2.2 `-cpu max`: ctest 10/10, BTI
+    enforced (`bti_control`).
