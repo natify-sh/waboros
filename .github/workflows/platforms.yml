@@ -163,6 +163,13 @@ jobs:
       - if: ${{ always() && matrix.ps16k }}
         run: cat "$RUNNER_TEMP/targetsdk.txt" "$RUNNER_TEMP/emulator.log" 2>/dev/null | tail -n 100 || true
         shell: bash
+      # why the app died (low-memory killer, a signal, a tombstone): the emulator is still up here
+      - if: ${{ failure() && matrix.platform == 'android' }}
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" logcat -d -b main,system,events,crash 2>/dev/null | grep -iE "lowmemorykiller|lmkd|am_kill|has died|Fatal signal|DEBUG|python" | tail -n 200 || true
+          "$adb" shell dumpsys meminfo 2>/dev/null | head -n 40 || true
+        shell: bash
   # D23/D35, S0014 step 6: a JIT artifact file is architecture-dependent and OS-independent. Each of
   # the six hosts writes the `.wbo` files of CoreMark and the v1 module (tools/artifact_dump.py, pure
   # standard library: no project install, so no wheel needed) and uploads the sha256 list; `artifacts-diff`

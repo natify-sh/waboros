@@ -1396,3 +1396,11 @@ What went wrong or surprised us while building the PoC, so it is not found again
     Rule: after a CMake edit that leaves the sljit target alone, touch the library (or reconfigure
     and relink it) before a run; the check compares mtimes, not what the build would do. Found: S0017
     step 5a, 2026-12-06.
+175. **A test that is light on a PC can be killed silently on an Android emulator.**
+    `test_deep_end_to_end[pyc]` compiled a 300 000-statement Python function: about 1.5 GB in
+    CPython's `compile()`, nothing on a desktop, but on the 4 GiB emulator the low-memory killer
+    ended the app now and then. pytest stopped at the same item (~78 %) with no failure in the
+    log, so it looked like a crash in whatever test the progress line pointed at. The item is found
+    by counting progress characters against the device's collection order, not by the percentage.
+    Rule: keep per-test memory well under the smallest CI device; the Android cells dump `adb
+    logcat` and `meminfo` on failure (platforms.yml), so a kill is visible. Found: 2026-12-08.
