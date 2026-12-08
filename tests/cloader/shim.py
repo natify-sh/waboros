@@ -6,10 +6,12 @@ and dumps them (step 1); stores, instantiation and calls (step 2, `Store`; the s
 refused when older than a `native/` source). The test compiler is a callback into the Python
 compiler of a target (the compiler seam, `compiler.h`), until the embedded one exists (D68)."""
 
+import contextlib
 import ctypes
 import functools
 import hashlib
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,10 @@ E_THREAD, E_TRAP, E_INTERRUPT = 9, 10, 11
 E_EXCEPTION, E_HOST, E_LOST, E_RESOURCE, E_GUARD = 12, 13, 14, 15, 17
 REF_KINDS = ("struct", "array", "i31", "exn")  # WABOROS_REF_* (S0017 step 5)
 EXTERN_FUNC, EXTERN_TABLE, EXTERN_MEMORY, EXTERN_GLOBAL, EXTERN_TAG = range(5)
+ARCH = {62: "x86_64", 183: "aarch64"}.get(MACHINE or 0)  # the host's (S0017 step 6a)
+HOST = (
+    f"jit-{ARCH}" if ARCH else ""
+)  # the host's JIT target (empty: none): the tests compile with it
 
 
 def _library() -> Path | None:
@@ -182,29 +188,53 @@ _THIN: dict[tuple[bytes, str, str], bytes] = {}
 def compile_thin(wasm: bytes, target: str) -> bytes:
     """What the test compiler returns for a fat file's wasm: the thin file of the Python compiler
     (what `artifact.load` regenerates); the one definition of "compiled", for C and for Python."""
-    key = hashlib.sha256(wasm).digest(), target, guard.mode()  # the mode the compiler sees
-    if key not in _THIN:
-        m = parse(wasm)
-        validate(m)
-        c: Any = base.TARGETS[target]().compile(m)
-        _THIN[key] = A.write(c, target=target, module_sha256=key[0])
+    with compile_mode():
+        key = hashlib.sha256(wasm).digest(), target, guard.mode()  # the mode the compiler sees
+        if key not in _THIN:
+            m = parse(wasm)
+            validate(m)
+            c: Any = base.TARGETS[target]().compile(m)
+            _THIN[key] = A.write(c, target=target, module_sha256=key[0])
     return _THIN[key]
+
+
+@contextlib.contextmanager
+def compile_mode() -> Iterator[None]:
+    """The bounds mode for the Python compiler: as `WABOROS_JIT_BOUNDS` gives (B9). The one
+    exception is `auto` where this build of the C loader has no guard handler (Linux aarch64 by
+    default until its CI run is recorded, S0017 A8): there `auto` compiles explicit code, as `auto`
+    does on a row without a verified handler. `guard` stays guard and is refused at step 5. Not
+    thread-safe: it sets the variable for the duration."""
+    old = os.environ.get("WABOROS_JIT_BOUNDS")
+    if (old or "auto") != "auto" or guard_handler():
+        yield
+        return
+    os.environ["WABOROS_JIT_BOUNDS"] = "explicit"
+    try:
+        yield
+    finally:
+        if old is None:
+            del os.environ["WABOROS_JIT_BOUNDS"]
+        else:
+            os.environ["WABOROS_JIT_BOUNDS"] = old
 
 
 def guard_row() -> bool:
     """Is this a row where the C loader has a guard handler (S0017 "Rows": Linux glibc x86-64 since
-    step 4a)? There a build without it is a failure under WABOROS_JIT_REQUIRE=1, not a skip."""
+    step 4a; aarch64 since step 6a, where the build's default stays OFF until CI has shown item 3 in
+    guard mode, A8)? On x86-64 a build without it is a failure under WABOROS_JIT_REQUIRE=1, not a
+    skip."""
     return MACHINE == 62 and guard.host_row() == "linux-glibc"
 
 
 @functools.cache
 def guard_handler() -> bool:
-    """Does this build of the C loader run guard files here? (S0017 "Rows": Linux glibc x86-64 in
-    step 4.) Asked of the loader itself: the committed guard file of the host is refused at step 5
-    exactly where it has no handler (or the chain is already broken)."""
-    arch = {62: "x86_64", 183: "aarch64"}.get(MACHINE or 0)
-    f = ROOT / "tests" / "artifact" / "data" / f"v1-d75-host-{arch}-guard-thin.wbo"
-    if LIB is None or arch is None or not f.is_file():
+    """Does this build of the C loader run guard files here? (S0017 "Rows": Linux glibc x86-64
+    from step 4a; aarch64 from step 6a in a build with `-DWABOROS_GUARD=ON`, A8.) Asked of the
+    loader itself: the committed guard file of the host is refused at step 5 exactly where it has
+    no handler (or the chain is already broken)."""
+    f = ROOT / "tests" / "artifact" / "data" / f"v1-d75-host-{ARCH}-guard-thin.wbo"
+    if LIB is None or ARCH is None or not f.is_file():
         return False
     e = Engine(None)
     try:
@@ -220,6 +250,7 @@ class Engine:
         self.lib, self.kept, self.comp = _lib(), {}, None
         self.modules: list[int | None] = []
         if target is not None:
+            guard_handler()  # cached before a compile callback runs inside a C call (compile_mode)
             compile_ = _COMPILE(
                 lambda _s, w, n, _f, o, on, e: self._compile(target, w, n, o, on, e)
             )

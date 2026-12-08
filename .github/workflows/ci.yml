@@ -210,12 +210,15 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y qemu-user  # update first: a stale index 404s once the mirror moves on
       # S0016 step 0: native/ built natively, its BTI tests under QEMU (CMake applies the emulator
       # to add_test of targets also when not cross-compiling, which registers bti_control): the
-      # ping-pong of tail calls must pass, the control without the pad must die of SIGILL
+      # ping-pong of tail calls must pass, the control without the pad must die of SIGILL. S0017 step 6a:
+      # the C loader's ctests too (its entry, the trampoline copies and module code on PROT_BTI pages;
+      # loader_entry's pad-less C entry must die of SIGILL); the handler named ON (OFF by default on
+      # aarch64 until arm64's guard run is recorded, S0017 A8)
       - run: |
-          cmake -S native -B build/native "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max"
+          cmake -S native -B build/native "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max" -DWABOROS_GUARD=ON
           cmake --build build/native
           ctest --test-dir build/native -N -R '^bti_' | grep "Total Tests: 2"
-          ctest --test-dir build/native -R '^bti_' --output-on-failure
+          ctest --test-dir build/native -R '^(bti_|loader_)' --output-on-failure
       # the venv's Python under QEMU; `qpython` is also what the tests' children start (see above).
       # The check: BTI is enforced in the process and in a child (this CPU has none natively)
       - run: |
@@ -255,6 +258,19 @@ jobs:
           WABOROS_JIT_BOUNDS: explicit
           WABOROS_JIT_WALK_CHECK: "1"
           WABOROS_JIT_GC_POISON: "1"
+      # S0017 step 6a: the C loader executes the files' blobs and code with BTI enforced: both engines on every
+      # claimed file, parity with the Python loader through files; the runtime tests (host calls, nested entries)
+      - run: |
+          for t in jit-aarch64 jit-sljit-aarch64; do
+            WABOROS_JIT_ARTIFACT=1 $Q -m tests.spec.run --engine $t --json py-$t.json $(cat tests/cloader/step5.txt)
+            $Q -m tests.spec.run --engine cloader-$t --json c-$t.json $(cat tests/cloader/step5.txt)
+            uv run python tools/spec_diff.py py-$t.json c-$t.json
+            uv run python tools/spec_diff.py c-$t.json py-$t.json
+          done
+          $Q -m pytest -q tests/cloader/test_runtime.py tests/cloader/test_store.py tests/cloader/test_link.py tests/cloader/test_guard.py
+        env:
+          WABOROS_JIT_BOUNDS: explicit
+          WABOROS_JIT_WALK_CHECK: "1"
   cloader:
     # S0017 step 0: native/ builds the loader on the six runners (item 1: configure, build, ctest), and
     # (item 2) in a copy of native/ without the sljit submodule, with -DWABOROS_SLJIT=OFF. The
@@ -463,7 +479,9 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with: { cache-python: true }  # the managed Pythons too, not only the packages
       - run: uv sync --python 3.13
-      - run: cmake -S native -B build/native && cmake --build build/native && ctest --test-dir build/native --output-on-failure  # S0016 (PROT_BTI only where the CPU has it)
+      # S0016 (PROT_BTI only where the CPU has it); S0017 step 6a: the C loader's guard handler named ON (OFF by
+      # default on aarch64 until this job's guard run of item 3 is recorded, A8)
+      - run: cmake -S native -B build/native -DWABOROS_GUARD=ON && cmake --build build/native && ctest --test-dir build/native --output-on-failure
       # llvm-mc and llvm-objcopy for the encoder tests (WABOROS_JIT_REQUIRE=1 below)
       - run: |  # the runner image's own LLVM (installed with its Clang), no apt: Ubuntu's mirrors failed for hours
           for d in $(ls -d /usr/lib/llvm-*/bin 2>/dev/null | sort -V -r); do
@@ -522,9 +540,33 @@ jobs:
           path: .cache/spec
           key: spec-${{ runner.os }}-${{ hashFiles('tests/spec/fetch.py', 'tests/spec/spectest.wat') }}
       - run: uv run python tests/spec/fetch.py
-      # S0017 step 1, item 4 on explicit files, on aarch64 (after the spec cache, whose modules it also reads): the C reader against the Python loader
+      # S0017 item 4 in full on aarch64 (step 6a; after the spec cache, whose modules it also reads) and the runtime
+      # tests; the other GC builds first (test_gc_builds.py needs them under WABOROS_JIT_REQUIRE=1)
+      - run: |
+          cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
+          cmake --build build/native-nogc
+          uv run python -m tests.cloader.collector build/collector.wbo
+          cmake -S native -B build/native-cwbo -DWABOROS_COLLECTOR_WBO="$PWD/build/collector.wbo" -DWABOROS_SLJIT=OFF
+          cmake --build build/native-cwbo
       - run: uv run pytest -q tests/cloader
         env: { WABOROS_JIT_REQUIRE: "1" }
+      # S0017 item 3 on aarch64 (step 6a), as job sljit runs it on x86-64: both engines on every claimed file in each
+      # bounds mode; gc/ and exceptions/ under stress and poison; parity with the Python loader through files.
+      # The guard run here is D47 rule 3's evidence for turning WABOROS_GUARD on by default (A8)
+      - run: |
+          for b in guard explicit auto; do for e in cloader-jit-aarch64 cloader-jit-sljit-aarch64; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine $e $(cat tests/cloader/step5.txt)
+          done; done
+          for b in guard explicit; do for t in jit-aarch64 jit-sljit-aarch64; do
+            WABOROS_JIT_BOUNDS=$b WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine $t --json py-$b-$t.json $(cat tests/cloader/step5.txt)
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-$t --json c-$b-$t.json $(cat tests/cloader/step5.txt)
+            uv run python tools/spec_diff.py py-$b-$t.json c-$b-$t.json
+            uv run python tools/spec_diff.py c-$b-$t.json py-$b-$t.json
+            WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run \
+              --engine cloader-$t $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+          done; done
+        env:
+          WABOROS_JIT_WALK_CHECK: "1"
       - run: uv run python -m tests.spec.run --engine jit-aarch64 --json spec-jit-aarch64.json
       - run: uv run python -m tests.spec.run --engine auto
       # S0014 test plan: the same through artifact files, natively (written thin, loaded)

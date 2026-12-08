@@ -1,7 +1,8 @@
 /* The platform layer on Linux (S0017 "Executable memory", "C99 rules": locks; step 2): memory with
  * W^X, reservations, locks, the thread id and the stack bounds, after execmem.py and instance.py's
- * `_stack_bounds` (the oracle). macOS (step 7) and the aarch64 cache flush (step 6) come later: off
- * Linux the stack bounds are unknown (the budget's fallback). */
+ * `_stack_bounds` (the oracle). On aarch64 Linux (step 6a) code pages get PROT_BTI where the CPU
+ * has BTI and the instruction cache is flushed after the read-execute flip, as execmem.py. macOS
+ * (step 7) comes later: off Linux the stack bounds are unknown (the budget's fallback). */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -12,6 +13,12 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>
+#endif
+#if defined(__linux__) && defined(__aarch64__)
+#include <sys/auxv.h>
+#ifndef PROT_BTI
+#define PROT_BTI 0x10
+#endif
 #endif
 
 #include "internal.h"
@@ -59,12 +66,38 @@ static void *map(uint64_t n, int prot, int flags) {
 	return p == MAP_FAILED ? NULL : p;
 }
 
+/* PROT_BTI where the CPU reports BTI (AT_HWCAP2 bit 17), as execmem._prot_bti: landing pads are
+ * then enforced in every code page we map (the kernel refuses the flag elsewhere) */
+static int exec_prot(void) {
+#if defined(__linux__) && defined(__aarch64__)
+	return PROT_READ | PROT_EXEC | ((getauxval(AT_HWCAP2) & (1UL << 17)) ? PROT_BTI : 0);
+#else
+	return PROT_READ | PROT_EXEC;
+#endif
+}
+
+/* [p, p + size) read-write -> read-execute (never both), then the first n bytes made coherent for
+ * instruction fetch: on aarch64 the instruction cache is not coherent with data writes (S0004). The
+ * flush is resolved at link time (libgcc.a's __aarch64_sync_cache_range or compiler-rt's
+ * __clear_cache), never looked up at run time (LESSONS 163; S0017 A10). After the flip, as
+ * ExecMem.seal. ctest loader_entry rewrites a page through it (code written twice) */
+int os_exec_seal(uint8_t *p, uint64_t size, uint64_t n) {
+	if (mprotect(p, (size_t)size, exec_prot())) return -1;
+#if defined(__aarch64__)
+	__builtin___clear_cache((char *)p, (char *)p + n);
+#else
+	(void)n;
+#endif
+	return 0;
+}
+
+/* the one function that maps code: the runtime's entry, the trampoline copies, a module's .text */
 uint8_t *os_exec_map(const uint8_t *code, uint64_t n, uint64_t *mapped) {
 	uint64_t size = round_page(n ? n : 1);
 	uint8_t *p = (uint8_t *)map(size, PROT_READ | PROT_WRITE, 0);
 	if (!p) return NULL;
 	memcpy(p, code, (size_t)n);
-	if (mprotect(p, (size_t)size, PROT_READ | PROT_EXEC)) { /* never writable and executable at once */
+	if (os_exec_seal(p, size, n)) {
 		munmap(p, (size_t)size);
 		return NULL;
 	}
@@ -156,14 +189,23 @@ int os_stack_bounds(uint64_t *lo, uint64_t *hi) {
  * head and `hi` with acquire loads (GCC/Clang `__atomic` builtins: plain moves on x86-64, the
  * barriers aarch64 needs; C11 atomics wait for D58). The handler takes no lock, allocates nothing
  * and calls only the previous handler, `sigaction`, `pthread_sigmask` and `raise`
- * (async-signal-safe). */
-#if defined(WABOROS_GUARD) && defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__)
+ * (async-signal-safe). Linux glibc x86-64 (step 4a) and aarch64 (step 6a: the PC is
+ * `uc_mcontext.pc`, as aarch64/abi.py `fault_handler`; the fault address `si_addr` on both). */
+#if defined(WABOROS_GUARD) && defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && \
+	defined(__GLIBC__)
 #include <dlfcn.h>
 #include <errno.h>
 #include <signal.h>
 #include <ucontext.h>
 
 #define NONCHAINING 8
+#ifdef __x86_64__
+#define PC(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
+typedef greg_t pc_t;
+#else
+#define PC(uc) ((uc)->uc_mcontext.pc)
+typedef unsigned long long pc_t;
+#endif
 #define LD(p) __atomic_load_n((p), __ATOMIC_RELAXED)
 #define ST(p, v) __atomic_store_n((p), (v), __ATOMIC_RELAXED)
 typedef struct Tbl {
@@ -257,9 +299,9 @@ static void chain(int sig, siginfo_t *si, void *uc) {
 static void handler(int sig, siginfo_t *si, void *ctx) {
 	ucontext_t *uc = (ucontext_t *)ctx;
 	if (si->si_code > 0) { /* kernel-generated: a kill/raise is never ours */
-		uint64_t to = resume_of((uint64_t)uc->uc_mcontext.gregs[REG_RIP]);
+		uint64_t to = resume_of((uint64_t)PC(uc));
 		if (to && reserved((uint64_t)(uintptr_t)si->si_addr)) {
-			uc->uc_mcontext.gregs[REG_RIP] = (greg_t)to; /* nothing else changes */
+			PC(uc) = (pc_t)to; /* nothing else changes */
 			return;
 		}
 	}
@@ -391,9 +433,18 @@ void os_guard_remove(uint32_t kind, int64_t slot) {
 	for (t = tables[kind]; t; t = t->older) /* every copy: a handler may be reading an older one */
 		if ((uint64_t)slot < t->w[0]) {
 			uint64_t *e = t->w + 1 + WIDTH[kind] * (uint64_t)slot;
-			ST(&e[1], 0); /* hi first: no longer ours from here */
+			/* hi first. Its release store orders the stores before it, not the relaxed stores of lo,
+			 * map and count after it, which other cores may see in any order. What keeps a reader
+			 * safe: it skips an entry whose hi or lo reads 0, and map points into the file's bytes,
+			 * which are freed only after the area is unmapped */
+			__atomic_store_n(&e[1], 0, __ATOMIC_RELEASE);
 			for (k = 0; k < WIDTH[kind]; k++) ST(&e[k], 0);
 		}
+	/* a full barrier before the caller unmaps the area (S0017 A11): the zeroed words are visible to
+	 * every core before the address can be reused (dmb ish on aarch64, mfence on x86-64). It cannot
+	 * stop a handler that has already loaded hi; such a handler compares numbers only and reads map
+	 * from bytes that are still alive */
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	os_unlock(NULL);
 }
 #else

@@ -148,7 +148,13 @@ and the fault handler. The first row is Linux glibc x86-64.
   (__x86_64__ || __aarch64__) && __GLIBC__` from step 6a, and ctest and the guard-mode runs
   exercise it with `-DWABOROS_GUARD=ON` named explicitly. `WABOROS_GUARD` stays OFF by default
   on aarch64 in step 6a. A separate commit turns it ON there once CI job `arm64` has passed item 3
-  in guard mode, and records that run's id in "Changes" (D47 rule 3; maintainer, 2026-12-08).
+  in guard mode, and records that run's id in "Changes" (D47 rule 3; maintainer, 2026-12-08). The
+  same commit adds aarch64 to `shim.guard_row()`, so a build without the handler then fails the
+  guard tests under `WABOROS_JIT_REQUIRE=1` instead of skipping them. In the meantime, with the
+  default (no handler), the `cloader-*-aarch64` engines compile explicit code in `auto` mode
+  (`tests/cloader/engine.py`), while `WABOROS_JIT_BOUNDS=guard` still fails at step 5. The same
+  gate (`__aarch64__ && __linux__`) also builds the code on Linux musl aarch64 and Android arm64.
+  Those are step 9's rows and are untested now.
 * The DECISIONS.md record that D47 (d) asks for ("the decision record says so") is D76, written at
   approval.
 * **Linux musl** comes under **exception (c)**: it reuses `os_posix.c` with no line of its own
@@ -934,7 +940,10 @@ instance's roots registered (B6).
     statically). LESSONS 163 is about a run-time lookup, which C never does, so C needs no flush
     routine of its own. Checked (A10): `readelf --dyn-syms` of `waboros_run` and of the shared
     library shows no undefined `__clear_cache`. From step 6a, on every aarch64 Linux row (not only
-    musl), a ctest runs code written twice at one address and requires the second version.
+    musl), ctest `loader_entry` runs code, rewrites it at the same address through
+    `os_exec_seal`, and requires the second version. This catches a missing flush only on
+    hardware whose `CTR_EL0` lacks DIC/IDC. QEMU keeps its translations coherent with writes, so
+    it passes there either way.
   * macOS arm64: `MAP_JIT`, with `pthread_jit_write_protect_np(0)` and `(1)` around each write,
     then `sys_icache_invalidate`. A signed binary would need the `allow-jit` entitlement; the CI
     binaries are unsigned.
@@ -984,10 +993,17 @@ instance's roots registered (B6).
   moves on x86-64, the barriers aarch64 needs; C11 atomics wait for D58). An entry whose `lo` is 0
   is skipped, and the scan goes on after a fault point is not found in an area, so a reader that
   pairs a freed `lo` with a reused slot's new `hi` never hides the real area. A removal stores
-  `hi` 0 with a release store and ends with a full fence (`__atomic_thread_fence(__ATOMIC_SEQ_CST)`,
-  A11; the 4a reviewer's barrier before munmap), so no core can see the entry live after its area
-  is unmapped and reused. On x86-64 the fence is an `mfence`; the Python runtime has none (its
-  writes go through ctypes), and the fence changes nothing it can observe.
+  `hi` 0 first with a release store. That orders the stores before it, not the relaxed stores of
+  `lo`, `map` and `count` after it.
+  * What keeps a reader safe: it skips an entry whose `hi` or `lo` reads 0, and `map` points into
+    the file's bytes, which are freed only after the area is unmapped.
+  * The removal ends with a full fence (`__atomic_thread_fence(__ATOMIC_SEQ_CST)`, A11; the 4a
+    reviewer's barrier before munmap), so the zeroed words reach every core before the address can
+    be reused.
+  * The fence cannot stop a handler that has already loaded `hi`. Such a handler only compares
+    numbers and reads `map` from bytes that are still alive.
+  * On x86-64 the fence is an `mfence`. The Python runtime has none (its writes go through ctypes),
+    and the fence changes nothing it can observe.
 * **The PC and the fault address on Linux aarch64** (step 6a): `uc_mcontext.pc` is read and
   written, and the fault address is `si_addr`, as `aarch64/abi.py` `fault_handler` (`UC_PC`).
   x18 is never written.
@@ -1879,3 +1895,74 @@ When approved and implemented:
     CoreMark `jit-aarch64` from wasm: guard about 19 500 it/s, explicit about 17 300;
   * here, a cross build of `native/` for aarch64 under QEMU 8.2.2 `-cpu max`: ctest 10/10, BTI
     enforced (`bti_control`).
+* 2026-12-08: step 6a done (Linux aarch64 execution).
+  * **C:**
+    * `entry.c` carries `aarch64.runtime()`'s `entry` and `sp_stub` (Linux only; macOS arm64 needs
+      `MAP_JIT`, step 7), tied by `test_entry_bytes.py`.
+    * `os_posix.c`: `os_exec_seal` flips to read-execute with `PROT_BTI` where `AT_HWCAP2` has BTI,
+      then calls `__builtin___clear_cache`. `os_exec_map` uses it for every code mapping.
+    * The handler is built on Linux glibc aarch64 (the PC is `uc_mcontext.pc`). A removal ends with
+      a full fence (A11).
+    * `WABOROS_GUARD` defaults to OFF on aarch64 (A8).
+  * **ctests on aarch64:**
+    * `loader_entry`: AAPCS64 hand code with `bti jc`; `sp_stub`'s sp 16-aligned; a pad-less C
+      entry dies of SIGILL where the CPU has BTI. Mutant checked: without `PROT_BTI` the test fails
+      ("returned").
+    * Also in `loader_entry`: code is run, rewritten at the same address through `os_exec_seal`,
+      and the second version must run. This catches a missing flush only on hardware whose
+      `CTR_EL0` lacks DIC/IDC. Mutant checked: with `__builtin___clear_cache` removed (the
+      `__aarch64_sync_cache_range` symbol gone from the library), the test still passes under QEMU
+      8.2.2, which keeps its translations coherent with writes. Only CI `arm64` can show a missing
+      flush, and only on such a CPU.
+    * `loader_link`, `loader_guard` (19 cases, two copies) and `loader_link_guard` on the committed
+      aarch64 host files.
+  * **Python:** `shim.ARCH` and `shim.HOST`; the aarch64 engines; `tests/cloader/` on the host's
+    target; `step5.txt` for both architectures (A12). `test_a_build_without_gc` now expects a thin
+    guard file to be refused at step 5 where the build has no handler (LESSONS 176).
+  * **CI:**
+    * `arm64`: built with `-DWABOROS_GUARD=ON`, the no-GC and embedded-collector builds, `pytest
+      tests/cloader` under `WABOROS_JIT_REQUIRE=1`, item 3 in three modes with the switches and
+      `spec_diff`.
+    * `arm64-bti`: `ctest -R '^(bti_|loader_)'` under QEMU; both engines explicit against the oracle
+      through files; the runtime, store, link and guard tests under `qpython`.
+  * **Numbers, here:**
+    * x86-64: ctest 12/12; GCC `address,undefined` `ctest -R loader_` 8/8; `pytest -n 4
+      tests/cloader` 110 passed, 1 skipped; both engines in guard, explicit and `auto` on
+      `step5.txt`: pass 64 229, fail 0, skip 1 233.
+    * aarch64 cross build under QEMU 8.2.2 `-cpu max`, with `-DWABOROS_GUARD=ON`: ctest 14/14. With
+      the default (OFF): 12/12, no guard test registered, a guard file refused at step 5.
+    * `readelf --dyn-syms` shows no `__clear_cache`: the flush (`__aarch64_sync_cache_range`) is
+      local in the library.
+    * Under `qpython`: `cloader-jit-aarch64` and `cloader-jit-sljit-aarch64`, explicit, walk check:
+      pass 64 229, fail 0, skip 1 233 each, and `spec_diff` against the oracle through files is empty
+      both ways.
+    * Guard mode (`cloader-jit-aarch64`): pass 64 229, and `spec_diff` against the oracle in guard
+      mode is empty both ways.
+    * `gc/` and `exceptions/` under stress and poison: pass 905, skip 3, both engines.
+    * `pytest tests/cloader`: 107 passed; 3 failed only through the QEMU harness. Two needed aarch64
+      `native-nogc` and `native-cwbo` builds; with them (and the fix above) they pass. The third
+      (`test_a_bad_embedded_collector_fails_the_engine`) builds with the host's x86-64 `cmake`, so
+      it can pass only natively.
+  * **Review fixes:**
+    * The written-twice test runs the first version before the rewrite.
+    * In `auto` mode, the engines and the test compiler compile explicit code where the build has no
+      guard handler (`shim.compile_mode`). This is the aarch64 default, so the default build no
+      longer fails `auto` runs. On `address` and `i32` with the default (handler OFF) aarch64 build
+      under QEMU, both engines:
+      * `auto`: was pass 84, fail 634; now pass 718, fail 0, skip 2;
+      * `explicit`: pass 718;
+      * `guard`: still refused at step 5 (fail 634).
+    * The removal's comment and text now say what the release store and the fence order (A11).
+    * Android arm64 and Linux musl aarch64 fall under the same `entry.c` gate; they are step 9's rows
+      and untested.
+    * The commit that turns `WABOROS_GUARD` on by default on aarch64 also adds aarch64 to
+      `shim.guard_row()` (A8).
+  * **For CI to show:**
+    * `arm64`: the native path without BTI (`PROT_BTI` 0), real instruction-cache coherence,
+      ordering on real cores (`loader_guard` case 13, another thread), sp alignment faults, and
+      item 3 in guard mode at parity. That guard run's id turns `WABOROS_GUARD` ON on aarch64 in its
+      own commit (A8).
+    * `arm64-bti`: BTI enforced in the C loader's executions.
+  * **Size:** C +79/−14, ctests +89/−11 (C ~168 against ~130, 1.29×), Python +91/−62, CMake
+    +22/−14 (over its 15: the architecture block moved up so the entry, link and guard tests
+    share it), CI +47/−5.

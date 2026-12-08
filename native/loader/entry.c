@@ -1,8 +1,9 @@
 /* The runtime's `entry` and `sp_stub` (S0015 "The runtime's `entry`", ARTIFACT.md part 3's
  * reference listing) as bytes: the same bytes as `targets/jit/x86_64/entry.py` builds for a SysV
- * host (`x86_64.runtime("sysv")`), tied by tests/cloader/test_entry_bytes.py. No artifact carries
- * them. One executable copy per process, mapped on first use under the process lock.
- * Win64 (step 8) and aarch64 (step 6) come later. */
+ * host (`x86_64.runtime("sysv")`) and, on Linux aarch64 (step 6a), `aarch64.runtime()`, tied by
+ * tests/cloader/test_entry_bytes.py. No artifact carries them. One executable copy per process,
+ * mapped on first use under the process lock. The AAPCS64 pair starts with `bti jc` and never
+ * touches x18. macOS arm64 (MAP_JIT, step 7) and Win64 (step 8) come later. */
 #include <stddef.h>
 
 #include "internal.h"
@@ -25,13 +26,33 @@ static const uint8_t ENTRY_SYSV[] = {
 #define SP_STUB SP_STUB_SYSV
 #define ENTRY_RET ENTRY_SYSV_RET
 #define ENTRY_SAVED ENTRY_SYSV_SAVED
+#elif defined(__aarch64__) && defined(__linux__)
+/* macOS arm64 (MAP_JIT) is step 7. This gate also covers Linux musl aarch64 and Android arm64,
+ * which are step 9's rows (S0017 "Rows") and not tested yet */
+/* entry(x0 ctx, x1 frame, x2 c_entry), then sp_stub (a C entry: frame[0] = sp) */
+static const uint8_t ENTRY_AAPCS64[] = {
+	0xdf, 0x24, 0x03, 0xd5, 0xfd, 0x7b, 0xb8, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9,
+	0xf3, 0x03, 0x00, 0xaa, 0x69, 0x3a, 0x40, 0xf9, 0x2a, 0x2d, 0x40, 0xa9, 0x2c, 0x09, 0x40, 0xf9,
+	0xea, 0x2f, 0x06, 0xa9, 0xec, 0x07, 0x07, 0xa9, 0x40, 0x00, 0x3f, 0xd6, 0xe0, 0x03, 0x00, 0x2a,
+	0x69, 0x3a, 0x40, 0xf9, 0xea, 0x2f, 0x46, 0xa9, 0xec, 0x3b, 0x40, 0xf9, 0x2a, 0x2d, 0x00, 0xa9,
+	0x2c, 0x09, 0x00, 0xf9, 0x40, 0x00, 0x00, 0x34, 0x60, 0x06, 0x00, 0xf9, 0xf3, 0x53, 0x41, 0xa9,
+	0xfd, 0x7b, 0xc8, 0xa8, 0xc0, 0x03, 0x5f, 0xd6,
+	/* sp_stub */
+	0xdf, 0x24, 0x03, 0xd5, 0xf0, 0x03, 0x00, 0x91, 0x30, 0x00, 0x00, 0xf9, 0x00, 0x00, 0x80, 0x52,
+	0xc0, 0x03, 0x5f, 0xd6};
+#define ENTRY_AAPCS64_RET 44  /* the return point of its blr: the walk's entry point */
+#define ENTRY_AAPCS64_SAVED 96 /* the saved block, from sp at the blr */
+#define SP_STUB_AAPCS64 88
+#define RUNTIME_BYTES ENTRY_AAPCS64
+#define SP_STUB SP_STUB_AAPCS64
+#define ENTRY_RET ENTRY_AAPCS64_RET
+#define ENTRY_SAVED ENTRY_AAPCS64_SAVED
 #endif
-
-static waboros_runtime rt;
-static int rt_done;
 
 const waboros_runtime *waboros_runtime_get(void) {
 #ifdef RUNTIME_BYTES
+	static waboros_runtime rt;
+	static int rt_done;
 	const waboros_runtime *r = NULL;
 	os_lock(NULL);
 	if (!rt_done) {

@@ -1404,3 +1404,13 @@ What went wrong or surprised us while building the PoC, so it is not found again
     by counting progress characters against the device's collection order, not by the percentage.
     Rule: keep per-test memory well under the smallest CI device; the Android cells dump `adb
     logcat` and `meminfo` on failure (platforms.yml), so a kill is visible. Found: 2026-12-08.
+
+176. **A test written where the handler exists assumes step 5 passes for guard files.**
+    `test_a_build_without_gc` expected every committed `small` file of the host to be refused with
+    `WABOROS_E_NO_GC_BUILD`. That holds on Linux x86-64, where the no-GC build has the guard handler.
+    On aarch64, where `WABOROS_GUARD` is OFF by default (S0017 A8), the thin guard file is refused
+    earlier, at step 5 (`flags BOUNDS_GUARD`). The fat one is compiled in the run's explicit mode
+    and then refused as the others. Nothing showed it while the C loader ran code on x86-64 only.
+    Rule: a test that loads a guard file asks the build (`shim.guard_handler()`) whether step 5 can
+    pass, and states both outcomes; S0014's order of checks decides which refusal comes first.
+    Found: S0017 step 6a under QEMU, 2026-12-08.

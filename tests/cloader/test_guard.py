@@ -5,7 +5,8 @@ handlers stay for the process's lifetime. Both install orders, with nested calls
 module's host function traps in a Python instance, and the reverse); faulthandler enabled after
 the C install breaks the chain (the shim declares the interpreter's image); `SIG_DFL` set inside a
 host function fails that call and the next; faults that are not ours end the process as without
-us. The C handler runs on Linux glibc x86-64 (step 4a): elsewhere these skip."""
+us. The C handler runs on Linux glibc x86-64 (step 4a) and, in a build with `-DWABOROS_GUARD=ON`,
+aarch64 (step 6a): elsewhere these skip."""
 
 import os
 import subprocess
@@ -28,7 +29,7 @@ from waboros.runtime import link
 from waboros.runtime.store import StoreState
 from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
-JIT = "jit-x86_64"
+from tests.cloader.shim import HOST as JIT
 WASM = wat2wasm('(module (import "h" "cb" (func $cb (param i32))) (memory 1) '
                 '(func (export "f") (param i32) (result i32) (i32.load (local.get 0))) '
                 '(func (export "g") (param i32 i32) (result i32) (call $cb (local.get 1)) '
@@ -99,8 +100,8 @@ def _handlers() -> None:
     need(shim.LIB, "build/native's loader library (S0017)")
     if shim.guard_row():  # a build without the handler fails here under WABOROS_JIT_REQUIRE=1
         need(shim.guard_handler(), "the C loader's guard handler (WABOROS_GUARD, S0017 step 4a)")
-    else:
-        pytest.skip("the C loader has no guard handler here (S0017 step 4a: Linux glibc x86-64)")
+    elif not shim.guard_handler():
+        pytest.skip('the C loader has no guard handler here (S0017 "Rows": WABOROS_GUARD)')
 
 
 @pytest.mark.parametrize("order", [1, -1], ids=["python-first", "c-first"])

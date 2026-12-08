@@ -1,6 +1,6 @@
 # pyright: basic
 """S0017 step 3a: linking and the libcalls through the C loader, each scenario run on the C loader
-(`cloader-jit-x86_64`) and on the Python loader (`jit-x86_64`, the oracle) with the same results:
+(`cloader-jit-<arch>`) and on the Python loader (`jit-<arch>`, the oracle) with the same results:
 a declared maximum of 2**64 - 1 is a maximum (not "none") when a table64 import is checked; an
 i64 memory that grows past its reservation moves with its data, and an importer sees the new base
 and size; a table grown through either of two instances is one table."""
@@ -42,13 +42,15 @@ def engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> A
         from tests.spec.target_engine import TargetEngine
 
         native(native_jit())  # skips where this machine has no JIT (armv7l, i686, ...)
-        return TargetEngine(native_jit())  # the oracle runs on any JIT row; the C loader on x86-64
+        return TargetEngine(
+            native_jit()
+        )  # the oracle runs on any JIT row; the C loader on x86-64, aarch64
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     from tests.cloader.engine import CloaderEngine
 
-    return CloaderEngine("jit-x86_64")
+    return CloaderEngine(shim.HOST)
 
 
 def _inst(e: Any, wat: str, imports: dict[str, Any] | None = None) -> Any:

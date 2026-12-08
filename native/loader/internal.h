@@ -15,6 +15,7 @@ void os_unlock(os_mutex *);
 uint64_t os_page(void);
 /* code: mapped read-write, `n` bytes copied, then read-execute (W^X); NULL on failure */
 uint8_t *os_exec_map(const uint8_t *code, uint64_t n, uint64_t *mapped);
+int os_exec_seal(uint8_t *p, uint64_t size, uint64_t n); /* read-write -> read-execute, then the I-cache flush */
 void os_unmap(void *p, uint64_t n);
 void *os_reserve(uint64_t n);                 /* no access; NULL on failure */
 int os_commit(void *p, uint64_t n);           /* read-write; 0 on success */

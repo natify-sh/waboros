@@ -129,7 +129,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   compiler string, with the test compiler (a callback into the Python compiler) and without one. Since step
   4b every family runs in both bounds modes, and a step-5 refusal is compared by its field too (the text
   between `.waboros.header: ` and ` is `); guard files are skipped only where the C loader has no handler
-  (`shim.guard_handler()`: Linux glibc x86-64 has one); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
+  (`shim.guard_handler()`: Linux glibc x86-64 has one; aarch64 in a build with `-DWABOROS_GUARD=ON`, step 6a); `WABOROS_CLOADER_FLIPS` sets the flips per module (3 000), and
   the files are also written to `build/cloader-seeds` (`WABOROS_CLOADER_SEEDS`; the first 3 of each
   family, class, step and section, and every whole-file case: 11 MB, not committed) for `waboros_run
   --check` under sanitizers and, later, as fuzzer seeds. CI: jobs `sljit` (Linux x86-64) and `arm64`
@@ -157,6 +157,32 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   A9) with the WAT of those files, adapted as S0017 C8: no Python patching (the collector is the nested
   entry under stress; instances never leave a store), the counts read with `waboros_debug_get` (tests only,
   `internal.h`): collections, ROOTS batches and words, the heap's halves and the exit record.
+  S0017 step 6a (Linux aarch64): the shim registers `cloader-jit-aarch64` and `cloader-jit-sljit-aarch64`
+  on an aarch64 host, and the tests of `tests/cloader/` compile with the host's target (`shim.HOST`).
+  `step5.txt` serves both architectures (`test_step5_files.py` checks that `jit-aarch64` claims the same
+  files). CI: `arm64` runs item 3 natively in all three modes, plus item 4 in full; that run is the
+  evidence for turning `WABOROS_GUARD` on by default there, and until then the build names
+  `-DWABOROS_GUARD=ON`. In a build without the handler, the engines compile explicit code in
+  `auto` mode (`shim.compile_mode`); `WABOROS_JIT_BOUNDS=guard` is refused at step 5.
+  `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
+  without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
+  `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.
+  Locally on x86-64: the cross build
+  `cmake -S native -B build/native-a64 -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64
+  -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max;-L;/usr/aarch64-linux-gnu" -DWABOROS_GUARD=ON`
+  (packages `qemu-user`, `gcc-aarch64-linux-gnu`) runs its ctest under QEMU. The shim and the spec runner
+  run under an aarch64 CPython (`uv python install cpython-3.13-linux-aarch64-gnu`) through a `qpython`
+  wrapper (`exec qemu-aarch64 -cpu max -L /usr/aarch64-linux-gnu -0 "$0" <python> "$@"`, so the
+  children start under QEMU too). Three setup details:
+  * `PYTHONPATH` covers `src`, the repository and a copy of the venv's `site-packages` without
+    `wasmtime`. Its x86-64 library fails to load with an `OSError`, which `tests/watcache.py` does not
+    catch, so fill `tests/wat_cache` first with `WABOROS_WAT_CACHE=1` on the host.
+  * A `.pth` file in the aarch64 Python's own `site-packages` carries the same paths into children
+    that reset `PYTHONPATH` (`test_gc_builds.py`).
+  * `test_gc_builds.py` needs aarch64 builds in `build/native-nogc` and `build/native-cwbo`; its
+    `test_a_bad_embedded_collector_fails_the_engine` builds with the host's `cmake`, so it can pass
+    only natively.
+  ASan does not run under qemu-user (S0017 item 8): aarch64 sanitizers run natively in CI (step 6c).
   S0017 step 5c, the three GC builds (item 6): `tests/cloader/collector.py` writes the collector as a thin
   `.wbo`; `WABOROS_CLOADER_COLLECTOR=<file>` gives the `cloader-*` engines no compiler and that file
   (`waboros_engine_set_collector`), `=embedded` the build's `-DWABOROS_COLLECTOR_WBO` file; `gc/` and

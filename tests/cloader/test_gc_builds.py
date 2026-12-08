@@ -17,21 +17,23 @@ from tests.cloader import shim
 from tests.cloader.collector import collector_file
 from tests.cloader.test_runtime import Inst
 from tests.jit import need
+from waboros.targets import base
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "tests/artifact/data"
-SMALL = sorted(DATA.glob("v1-d75-small-x86_64-*.wbo"))
-SMALL_A64 = sorted(DATA.glob("v1-d75-small-aarch64-*.wbo"))
+OTHER = {"x86_64": "aarch64", "aarch64": "x86_64"}.get(shim.ARCH or "", "aarch64")
+SMALL = sorted(DATA.glob(f"v1-d75-small-{shim.ARCH or 'x86_64'}-*.wbo"))  # the host's
+SMALL_OTHER = sorted(DATA.glob(f"v1-d75-small-{OTHER}-*.wbo"))
 CALL_SUB = "(call_indirect (type $t) (i32.const 0))"  # a subtype site: the collector's is_subtype
 HEAP = """(module (type $p (struct (field i32)))
   (func (export "f") (result i32) (struct.get $p 0 (struct.new $p (i32.const 7)))))"""
 
 
 @pytest.fixture(autouse=True)
-def _x86(monkeypatch: pytest.MonkeyPatch) -> None:
+def _host(monkeypatch: pytest.MonkeyPatch) -> None:
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
 
 
@@ -57,7 +59,7 @@ def test_a_supplied_collector_is_checked_and_used(monkeypatch: pytest.MonkeyPatc
         with pytest.raises(shim.CError) as e:
             eng.set_collector(SMALL[0].read_bytes())
         assert e.value.code == shim.REFUSED and "module_sha256 differs" in e.value.msg
-        eng.set_collector(collector_file("jit-x86_64"))
+        eng.set_collector(collector_file(shim.HOST))
         st = shim.Store(eng)
         i = Inst(st, HEAP)  # a fat file: it passes, so it needs no compiler
         assert i("f") == [7] and i("f") == [7] and st.debug().collections
@@ -70,12 +72,16 @@ def test_a_build_without_gc() -> None:
     _child(
         "native-nogc",
         f"""
-eng = shim.Engine("jit-x86_64")  # with a compiler: a fat heap file is still not compiled (C5)
+eng = shim.Engine(shim.HOST)  # with a compiler: a fat heap file is still not compiled (C5)
 for f in {[str(p) for p in SMALL]!r}:
     r = eng.load(open(f, "rb").read())
+    if f.endswith("-guard-thin.wbo") and not shim.guard_handler():  # no handler: step 5 first (A8);
+        # a fat one is compiled in the run's (explicit) mode, then refused as the others
+        assert (r.code, r.check) == (shim.REFUSED, "5") and "BOUNDS_GUARD" in r.msg, (f, r)
+        continue
     assert r.code == shim.E_NO_GC_BUILD and r.msg == "built without GC" and r.check == "", (f, r)
 # the other architecture's: a thin file fails step 5; a fat one is compiled (D18), then refused
-for f in {[str(p) for p in SMALL_A64]!r}:
+for f in {[str(p) for p in SMALL_OTHER]!r}:
     r = eng.load(open(f, "rb").read())
     want = (shim.REFUSED, "5") if f.endswith("-thin.wbo") else (shim.E_NO_GC_BUILD, "")
     assert (r.code, r.check) == want, (f, r)
@@ -122,7 +128,6 @@ def _like_collector(
     from waboros.frontend.binary import parse
     from waboros.frontend.validate import validate
     from waboros.targets.jit.common import artifact as A
-    from waboros.targets.jit.x86_64 import JitX86_64Target
 
     wasm = (importlib.resources.files("waboros.runtime") / "gc/collector.wasm").read_bytes()
     m = parse(
@@ -131,8 +136,8 @@ def _like_collector(
       (func (export "is_subtype") (param i64 {sub}) (result i32) (i32.const 0)))""")
     )
     validate(m)
-    c = JitX86_64Target().compile(m)
-    return A.write(c, target="jit-x86_64", module_sha256=hashlib.sha256(wasm).digest())
+    c = base.TARGETS[shim.HOST]().compile(m)
+    return A.write(c, target=shim.HOST, module_sha256=hashlib.sha256(wasm).digest())
 
 
 @pytest.mark.parametrize(
@@ -162,12 +167,12 @@ def test_a_supplied_collector_of_the_wrong_shape_is_refused(case: dict, want: st
 
 
 def test_the_collector_is_not_replaced_once_used() -> None:
-    eng = shim.Engine("jit-x86_64")  # path 1: compiled at the first need, then in use (R1)
+    eng = shim.Engine(shim.HOST)  # path 1: compiled at the first need, then in use (R1)
     st = shim.Store(eng)
     try:
         Inst(st, f"(module (type $t (sub (func))) (table 1 funcref) (func {CALL_SUB}))")
         with pytest.raises(shim.CError) as e:
-            eng.set_collector(collector_file("jit-x86_64"))
+            eng.set_collector(collector_file(shim.HOST))
         assert e.value.code == shim.E_ARG and "in use" in e.value.msg
     finally:
         st.close()
@@ -190,7 +195,7 @@ def test_a_bad_embedded_collector_fails_the_engine(tmp_path: Path) -> None:
     subprocess.run(
         ["cmake", "--build", b, "--target", "waboros_run"], check=True, capture_output=True
     )
-    host = DATA / "v1-d75-host-x86_64-explicit-thin.wbo"
+    host = DATA / f"v1-d75-host-{shim.ARCH}-explicit-thin.wbo"
     r = subprocess.run([b / "waboros_run", "--check", host], capture_output=True, text=True)
     assert r.returncode == 2 and "the embedded GC collector: not the GC collector" in r.stderr, (
         r.stderr

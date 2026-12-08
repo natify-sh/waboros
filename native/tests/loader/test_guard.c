@@ -7,7 +7,8 @@
  * loop), and `si_code` deciding (the handler called directly with a crafted siginfo). Each case
  * runs in a forked child: the handler stays for the process's lifetime. Not tested: the zeroing of
  * a removed entry in the older table copies (only a reader still holding an old head sees them).
- * Linux glibc x86-64; argv[1] is the shared library or "-". */
+ * Linux glibc x86-64 and aarch64 (step 6a: `bti c` pads, the PC in uc_mcontext.pc); argv[1] is the
+ * shared library or "-". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
@@ -20,16 +21,33 @@
 
 #include "internal.h"
 
-#if !defined(__x86_64__) || !defined(__GLIBC__)
+#if !(defined(__x86_64__) || defined(__aarch64__)) || !defined(__GLIBC__)
 int main(void) { return 77; } /* no handler on this host yet (S0017 "Rows") */
 #else
 
+#if defined(__x86_64__)
 /* f(p) at 0 and g(p) at 7 load [p]; the load of f (offset 4) is a fault point resuming at 14,
  * which returns 2; the load of g (offset 11) is not one */
 static const uint8_t CODE[] = {0xf3, 0x0f, 0x1e, 0xfa, 0x8b, 0x07, 0xc3,
                                0xf3, 0x0f, 0x1e, 0xfa, 0x8b, 0x07, 0xc3,
                                0xb8, 0x02, 0, 0, 0, 0xc3};
-static const uint8_t MAP[8] = {4, 0, 0, 0, 14, 0, 0, 0};
+#define G_AT 7
+#define RESUME 14
+#define PC(uc) ((uc).uc_mcontext.gregs[REG_RIP])
+typedef greg_t pc_t;
+#else
+/* the same in A64: f at 0 and g at 12 are `bti c; ldr w0, [x0]; ret`; f's load (offset 4) resumes at
+ * 24, `mov w0, #2; ret` (checked with aarch64-linux-gnu-objdump) */
+#define W(x) (uint8_t)((x) & 0xff), (uint8_t)((x) >> 8 & 0xff), (uint8_t)((x) >> 16 & 0xff), (uint8_t)((x) >> 24)
+static const uint8_t CODE[] = {W(0xd503245fu), W(0xb9400000u), W(0xd65f03c0u),
+                               W(0xd503245fu), W(0xb9400000u), W(0xd65f03c0u),
+                               W(0x52800040u), W(0xd65f03c0u)};
+#define G_AT 12
+#define RESUME 24
+#define PC(uc) ((uc).uc_mcontext.pc)
+typedef unsigned long long pc_t;
+#endif
+static const uint8_t MAP[8] = {4, 0, 0, 0, RESUME, 0, 0, 0};
 #define RES ((uint64_t)1 << 20)
 
 typedef struct { /* one copy of the loader's guard functions */
@@ -51,7 +69,7 @@ __attribute__((no_sanitize("function")))
 #endif
 static int32_t run(const uint8_t *code, int which, const void *p) {
 	load_fn f;
-	const uint8_t *at = code + (which ? 7 : 0);
+	const uint8_t *at = code + (which ? G_AT : 0);
 	memcpy(&f, &at, sizeof f);
 	return f(p);
 }
@@ -96,10 +114,10 @@ static uint64_t direct(int code, const Copy2 *c) {
 	si.si_signo = SIGSEGV;
 	si.si_code = code;
 	si.si_addr = c->res + 4096;
-	uc.uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)(c->code + 4);
+	PC(uc) = (pc_t)(uintptr_t)(c->code + 4);
 	sigaction(SIGSEGV, NULL, &cur);
 	cur.sa_sigaction(SIGSEGV, &si, &uc);
-	return (uint64_t)uc.uc_mcontext.gregs[REG_RIP];
+	return (uint64_t)PC(uc);
 }
 static void foreign_chain(int sig, siginfo_t *si, void *uc) { /* passes everything on */
 	if (foreign_prev.sa_flags & SA_SIGINFO) foreign_prev.sa_sigaction(sig, si, uc);
@@ -129,7 +147,7 @@ static int child(int k) {
 		set(SA_SIGINFO, foreign_mark, NULL);
 		setup(&A);
 		if (direct(SI_USER, &A) != (uint64_t)(uintptr_t)(A.code + 4) || marked != 1) return 1;
-		return direct(SEGV_ACCERR, &A) == (uint64_t)(uintptr_t)(A.code + 14) && marked == 1 ? 0 : 1;
+		return direct(SEGV_ACCERR, &A) == (uint64_t)(uintptr_t)(A.code + RESUME) && marked == 1 ? 0 : 1;
 	case 2: setup(&A); run(A.code, 1, A.res + 4096); return 1;          /* not a fault point: SIGSEGV */
 	case 3: setup(&A); raise(SIGSEGV); return 1;                       /* sent, SIG_DFL before us: SIGSEGV */
 	case 4: setup(&A); kill(getpid(), SIGSEGV); return 1;

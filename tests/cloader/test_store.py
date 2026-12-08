@@ -16,9 +16,9 @@ import pytest
 from tests.cloader import shim
 from tests.jit import need
 from tests.watcache import wat2wasm
+from waboros.targets import base
 from waboros.targets.base import TrapCode
 from waboros.targets.jit.common import artifact as A
-from waboros.targets.jit.x86_64 import JitX86_64Target
 
 MOD = """(module
   (func $rec (export "rec") (param i32) (result i32)
@@ -31,13 +31,13 @@ MOD = """(module
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Any:
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:  # execution is x86-64 only until step 6
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
-    eng = shim.Engine("jit-x86_64")
+    eng = shim.Engine(shim.HOST)
     w = wat2wasm(MOD)
-    c: Any = JitX86_64Target().compile(_parse(w))
-    mod = eng.load_module(A.write(c, target="jit-x86_64", wasm=w))
+    c: Any = base.TARGETS[shim.HOST]().compile(_parse(w))
+    mod = eng.load_module(A.write(c, target=shim.HOST, wasm=w))
     st = shim.Store(eng)
     yield st, mod
     st.close()

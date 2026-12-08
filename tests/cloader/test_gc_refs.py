@@ -2,7 +2,8 @@
 """S0017 step 5a: GC values at the C API through the shim (C2, C7): one handle per object, its kind,
 a handle passed back checked against the parameter's type, release and the lowest slot reused, an
 exception's payload with a handle, a host import's externref holding a struct, and a heap module
-refused without a compiler or a collector (the store usable after). Explicit bounds, x86-64."""
+refused without a compiler or a collector (the store usable after). Explicit bounds, the host's
+target (`shim.HOST`)."""
 
 import random
 from typing import Any
@@ -15,8 +16,8 @@ from tests.jit import need
 from tests.watcache import wat2wasm
 from waboros.frontend.binary import parse
 from waboros.frontend.validate import validate
+from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
-from waboros.targets.jit.x86_64 import JitX86_64Target
 
 W = """(module (type $p (struct (field i32))) (type $q (struct (field i64)))
   (tag $t (param i32 anyref))
@@ -35,10 +36,10 @@ W = """(module (type $p (struct (field i32))) (type $q (struct (field i64)))
 @pytest.fixture
 def st(monkeypatch: pytest.MonkeyPatch) -> Any:
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
-    eng = shim.Engine("jit-x86_64")
+    eng = shim.Engine(shim.HOST)
     s = shim.Store(eng)
     yield s
     s.close()
@@ -98,8 +99,8 @@ def test_exception_payload(st: shim.Store) -> None:
 
 def test_a_heap_module_needs_a_collector_without_a_compiler() -> None:
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     eng, store = shim.Engine(None), None
     try:
         store = shim.Store(eng)
@@ -108,8 +109,8 @@ def test_a_heap_module_needs_a_collector_without_a_compiler() -> None:
             w = wat2wasm(wat)
             m = parse(w)
             validate(m)
-            c = JitX86_64Target().compile(m)
-            return eng.load_module(A.write(c, target="jit-x86_64", wasm=w))
+            c = base.TARGETS[shim.HOST]().compile(m)
+            return eng.load_module(A.write(c, target=shim.HOST, wasm=w))
 
         heap = thin("(module (type $p (struct)) (global anyref (struct.new $p)))")
         with pytest.raises(shim.CError) as e:

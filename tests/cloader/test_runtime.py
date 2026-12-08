@@ -2,9 +2,9 @@
 """S0017 "Runtime tests": the scenarios of tests/jit through the C loader, with the Python tests'
 expectations (step 3b; the GC ones and the exit-record test, A9, from step 5b, adapted as C8). The
 `test_abi.py` ones were hand-assembled there; here they are WAT modules with host imports (C host
-functions through `dispatch`, D75). D71's distinctness waits for step 6 (A9). The native-stack cap
+functions through `dispatch`, D75). D71's distinctness waits for step 6b (A9). The native-stack cap
 on a small thread and the interrupt from another thread are in `test_store.py`. Explicit bounds;
-x86-64 only until step 6."""
+the host's target (`shim.HOST`: x86-64, and aarch64 from step 6a)."""
 
 import ctypes
 import random
@@ -37,10 +37,10 @@ from tests.jit.test_gc_roots import N as N_ROOTS
 from tests.watcache import wat2wasm
 from waboros.frontend.binary import parse
 from waboros.frontend.validate import validate
+from waboros.targets import base
 from waboros.targets.base import Trap, TrapCode
 from waboros.targets.jit.common import artifact as A
 from waboros.targets.jit.common import gc
-from waboros.targets.jit.x86_64 import JitX86_64Target
 
 M32, M64 = (1 << 32) - 1, (1 << 64) - 1
 I32, I64 = b"\x7f", b"\x7e"
@@ -49,10 +49,10 @@ I32, I64 = b"\x7f", b"\x7e"
 @pytest.fixture
 def st(monkeypatch: pytest.MonkeyPatch) -> Any:
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
-    eng = shim.Engine("jit-x86_64")
+    eng = shim.Engine(shim.HOST)
     s = shim.Store(eng)
     yield s
     s.close()
@@ -66,10 +66,10 @@ class Inst:
         w = wat2wasm(wat)
         m = parse(w)
         validate(m)
-        c: Any = JitX86_64Target().compile(m)
+        c: Any = base.TARGETS[shim.HOST]().compile(m)
         self.st, self.mod, self.c = st, m, c
         self.h = st.instantiate(
-            st.engine.load_module(A.write(c, target="jit-x86_64", wasm=w)), list(imports)
+            st.engine.load_module(A.write(c, target=shim.HOST, wasm=w)), list(imports)
         )
 
     def x(self, name: str) -> shim.Extern:
@@ -517,8 +517,8 @@ def gc_store(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`make(*switches, check="1")`: a store of a new engine with the GC switches ("stress",
     "poison") and the walk check (on unless `check` is "0"), read at engine creation (C9)."""
     need(shim.LIB, "build/native's loader library (S0017)")
-    if shim.MACHINE != 62:
-        pytest.skip("the C loader runs code on x86-64 only (S0017 step 2)")
+    if not shim.HOST:
+        pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
     monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
     made: list[tuple[shim.Engine, shim.Store]] = []
 
@@ -526,7 +526,7 @@ def gc_store(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setenv("WABOROS_JIT_WALK_CHECK", check)
         for k in ("stress", "poison"):
             monkeypatch.setenv(f"WABOROS_JIT_GC_{k.upper()}", "1" if k in on else "0")
-        e = shim.Engine("jit-x86_64")
+        e = shim.Engine(shim.HOST)
         made.append((e, shim.Store(e)))
         return made[-1][1]
 
