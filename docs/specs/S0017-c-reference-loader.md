@@ -83,7 +83,7 @@ Taken on 2026-11-25 on the revised draft's questions:
     emulator runs it, D47 rule 3), so `auto` gives explicit there and the C loader's step 9 has
     the handler with `WABOROS_GUARD` OFF by default. On musl aarch64 neither loader has one: the C
     loader refuses guard files there at step 5 and runs explicit files; a handler there is a v2
-    candidate for both loaders (ROADMAP "Phase 8"), not a C-only exception.
+    candidate for both loaders (ROADMAP "Phase 7"), not a C-only exception.
 11. **Handles given to the host are released** (maintainer, 2026-11-25; replaces S0013 Q10's
     "until phase 6" for both loaders): the Python runtime frees a handle when its `GcRef` or
     `ExnRef` is no longer referenced (a weak entry and a finalizer, the slot reused after the

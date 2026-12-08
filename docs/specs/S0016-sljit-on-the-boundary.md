@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D23, D30, D35, D39, D47, D56, D59, D60, D61, D64, D66, D67, D68, D70, D71, D73, D74, R2, R3, S0004, S0013, S0014, S0015]
 owner: maintainer
-updated: 2026-12-01
+updated: 2026-12-08
 ---
 
 # S0016 jit-sljit on the boundary: the first second compiler in a mixed store
@@ -629,7 +629,7 @@ under QEMU user-mode, rv64gc lp64d); a corrected statement is marked **measured 
   id, `isa_level` numbering).
 * **Runtime (the larger piece):** `targets/jit/riscv64/entry.py` with `entry` and `sp_stub`, the
   riscv64 encoder, a runtime-only base target (a target that carries no compiler), and the
-  executable-memory and I-cache flush (phase 8 needs the last for the hand-written JIT anyway).
+  executable-memory and I-cache flush (phase 7 needs the last for the hand-written JIT anyway).
 * **The `jit-sljit` backend:** the frame expression (`waboros_sljit_frame` needs a riscv branch), the
   stub (20 bytes from two `MOV_ADDR` and a custom `jr`, or 16 with our own patch), `fsqrt`, the
   `MOV_U32`/`MOV_S32` rule and the pinned `SLJIT_CONFIG_RISCV_*` defines.
@@ -709,7 +709,7 @@ In the step that makes each untrue; step 7 for the rest.
     freeze condition without form 2a and the none record);
   * the D61 and D64 consequence 3 markers: "the runtime's own compiler" becomes "any compiler of
     the architecture (by default the target of the instance that first needs the collector)".
-* [ROADMAP.md](../ROADMAP.md) phase 8 (more architectures): a pointer line to "Toward the other
+* [ROADMAP.md](../ROADMAP.md) phase 7 (more architectures): a pointer line to "Toward the other
   sljit architectures" (riscv64 first, its size).
 * [ROADMAP.md](../ROADMAP.md): "Next" (6) item (a) progress and the remaining condition (b); phase
   6's S0015 list without the items done here.
@@ -879,7 +879,7 @@ In the step that makes each untrue; step 7 for the rest.
   D73 (the zero-extension confirmation) and the new D74; ARTIFACT.md (part 3's zero-extension rule,
   the `jit-sljit-aarch64` note); SLJIT-BACKEND.md (the table row, the boundary paragraph, the PoC
   note); the PoC's SLJIT-BACKEND-RESULTS.md (a note); ROADMAP (the "Next" (6) progress and the
-  riscv64 note, phase 6's list, a phase 8 pointer); ARCHITECTURE.md, TARGETS.md, RISKS.md R2;
+  riscv64 note, phase 6's list, a phase 8 (now phase 7, maintainer 2026-12-08) pointer); ARCHITECTURE.md, TARGETS.md, RISKS.md R2;
   this spec's riscv64 rows (corrected by the research), `related` gains D74. The others of "Docs
   this changes" were done in steps 1-6 (S0014, S0002, ARTIFACT.md parts 2-3, D70, TESTING.md,
   BENCHMARKS.md, `.gitmodules`); the four LESSONS entries (155-158) came in step 8's review.
@@ -949,3 +949,4 @@ In the step that makes each untrue; step 7 for the rest.
 * 2026-12-01 ([S0019](S0019-lir-vocabulary.md) Q4): the backend's bounds, end and element checks
   are `jit/common/lower.py`'s, over its own 18 `ll_*` operations (S0011, "On sljit"), as on the
   hand-written backends (D53). CoreMark code is unchanged on `jit-sljit-x86_64`.
+* 2026-12-08: phase numbers swapped (maintainer 2026-12-08): the architectures phase is now ROADMAP phase 7.

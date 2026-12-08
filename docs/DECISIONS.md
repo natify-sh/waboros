@@ -2,7 +2,7 @@
 title: Decisions
 kind: log
 status: current
-updated: 2026-12-02
+updated: 2026-12-08
 ---
 
 # Decisions
@@ -243,7 +243,7 @@ Status: accepted · Date: 2026-10-30 · Supersedes: — · Evidence: —
 The primary platforms are CPython and PyPy on the operating systems of the CI matrix (TESTING.md).
 iOS/Pythonista and MicroPython are **tier 3**: best effort, never a reason to constrain the design
 or to block a step. On iOS/Pythonista wasm runs through the separate PyPI package `wasmhost`
-(JavaScriptCore's `WebAssembly` via JSContext), not through waboros. The `mpy` target (ROADMAP phase 7)
+(JavaScriptCore's `WebAssembly` via JSContext), not through waboros. The `mpy` target (ROADMAP phase 7, now phase 8, maintainer 2026-12-08)
 keeps its place in the order of work at tier 3. D1 is unchanged: no runtime dependencies stays a rule
 for every platform.
 
@@ -786,7 +786,7 @@ change without a named exception as out of scope.
 ### D48. Native JIT targets are x86-64, aarch64 and riscv64
 Status: accepted (maintainer, 2026-11-03; amended 2026-11-04: the sljit track; 2026-11-25: order and scope of the other architectures) · Date: 2026-11-03 · Supersedes: — · Evidence: [ARTIFACT-CONTAINER.md](ARTIFACT-CONTAINER.md) (Wasmtime 50.0.1 CLI, checked 2026-11-02: `--target i686-...` and `--target armv7-...` give "Support for this target has not been implemented yet"; 32-bit hosts get Pulley, its bytecode interpreter)
 
-**Scope: the JIT under CPython** (desktop, server, mobile). MicroPython (the `mpy` target, phase 7) is a
+**Scope: the JIT under CPython** (desktop, server, mobile). MicroPython (the `mpy` target, phase 7, now phase 8, maintainer 2026-12-08) is a
 separate question with its own architectures (Thumb, Xtensa, RISC-V 32 and others, through
 MicroPython's own native emitters and viper); this decision does not limit it, and the maintainer may
 decide differently there.
@@ -794,7 +794,7 @@ decide differently there.
 1. **Architectures.** A JIT target exists only for x86-64, aarch64 and riscv64: three of
    Cranelift's four 64-bit architectures (x86-64, aarch64, riscv64, s390x). x86-64 and aarch64 are
    done; riscv64 is planned, the first micro-compiler after `aarch64.wasm`
-   ([MICRO-COMPILERS.md](MICRO-COMPILERS.md)); ROADMAP phase 8.
+   ([MICRO-COMPILERS.md](MICRO-COMPILERS.md)); ROADMAP phase 8 (now phase 7, maintainer 2026-12-08).
    **s390x is excluded by the maintainer** and runs `pyc` (IBM mainframes only). Reasons, recorded, not a plan: the host
    is big-endian and wasm memory is little-endian, so every load and store would byte-swap (s390x
    has byte-reversed `lrv`, `lrvg`, `strv`, `strvg`, `lrvh`, so the cost is small, but it is a new

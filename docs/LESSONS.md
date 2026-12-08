@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-12-06
+updated: 2026-12-08
 ---
 
 # Lessons
@@ -1347,7 +1347,7 @@ What went wrong or surprised us while building the PoC, so it is not found again
     namespaces and tables and imports carry other modules' functions, so the key must be visible
     across modules, and a shared dict keeps every instance alive (no `weakref` on MicroPython either).
     Decision (maintainer, 2026-11-27): `pyc` stays as it is for CPython and PyPy; MicroPython is the
-    `mpy` target's question (phase 7). Rule: "valid for the MicroPython flavour" is a claim that needs
+    `mpy` target's question (phase 7, now phase 8, maintainer 2026-12-08). Rule: "valid for the MicroPython flavour" is a claim that needs
     this run. Found: 2026-11-27.
 170. **Enumerated selectors compare as integers across families, and a short name can be shadowed.**
     The LIR families of `lir.py` are `IntEnum`s numbered from 0 (S0019), so `Cond.NE == FCond.NE

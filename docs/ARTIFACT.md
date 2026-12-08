@@ -2,7 +2,7 @@
 title: JIT artifact, ISA levels and the context ABI
 kind: reference
 status: current
-updated: 2026-11-25
+updated: 2026-12-08
 ---
 
 # JIT artifact, ISA levels and the context ABI
@@ -239,7 +239,7 @@ half of every pointer or size word (bases, sizes, limits, addresses, records) is
 read only the low half; canonical type ids and tag identities are below 2³² (the runtime's tag
 counter, `range(1, 1 << 63)` in `targets/jit/common/instance.py`, will need a cap: ROADMAP); a
 host sets `INTERRUPT` to a value with non-zero low 32 bits, and code may test the low 32 bits.
-Big-endian 32-bit ISAs (MIPS BE, PPC32) are accepted as v2 (ROADMAP, phase 8).
+Big-endian 32-bit ISAs (MIPS BE, PPC32) are accepted as v2 (ROADMAP, phase 7).
 
 **The GC heap** (S0013 step 3b; the collector and its regions B come with step 5). The code's contract
 is heap offsets 0-15 (null, the cursor at 8, the limit at 12, the flag), the object, type-info record

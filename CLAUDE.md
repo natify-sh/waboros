@@ -132,7 +132,7 @@ Report:      files changed, commands run with output, numbers before/after, docs
   differential run against wasmtime.
 * `pyc` codegen: keep generated code valid for the minimum Python (see `docs/ROADMAP.md`, open
   question 1), on CPython and PyPy. MicroPython is not a `pyc` platform: it is the `mpy` target's
-  question in phase 7 (maintainer, 2026-11-27; LESSONS 169).
+  question in phase 8 (maintainer, 2026-11-27; LESSONS 169).
 
 ## Commands
 ```

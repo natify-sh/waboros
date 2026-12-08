@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D1, D6, D10, D14, D17, D18, D19, D21, D23, D25, D27, D29, D31, D33, D34, D35, D44, D46, D49, D51, D57, D58, D64, D70, R1, R4, S0001, S0002, S0012, S0013, S0014, S0015, S0017]
 owner: maintainer
-updated: 2026-11-25
+updated: 2026-12-08
 ---
 
 # S0018 The public Python API (phase 6, part 1: the runtime API)
@@ -106,7 +106,7 @@ in "Alternatives considered".
   * mixed stores, the per-architecture compatibility rule and foreign compilers' blobs: their own
     spec ([S0015](S0015-boundary-convention.md) "Compatibility"; ROADMAP moved them to the
     micro-compiler item);
-  * `mpy` (phase 7) and the C loader's API (S0017 Decision 1).
+  * `mpy` (phase 8) and the C loader's API (S0017 Decision 1).
 
 ## Interface
 

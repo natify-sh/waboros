@@ -2,14 +2,14 @@
 title: MicroPython's conservative GC against ours - why ours stays precise, and mark-compact as the variant for small memories
 kind: reference
 status: draft
-updated: 2026-11-19
+updated: 2026-12-08
 ---
 
 # MicroPython's GC against ours, and mark-compact for small memories
 
 Maintainer's investigation, 2026-11-19; input for the JIT GC heap (D57, D61) on microcontroller
 targets. A record only, not a plan: nothing changes now, and MicroPython is deferred as a target
-(ROADMAP, phase 7). Checked against micropython `master` at `8901bf2` (`py/gc.c`) and our collector
+(ROADMAP, phase 8). Checked against micropython `master` at `8901bf2` (`py/gc.c`) and our collector
 after S0013 (`src/waboros/runtime/gc/collector.wat`).
 Companion note: [MICROPYTHON-NATIVE.md](MICROPYTHON-NATIVE.md).
 
@@ -119,4 +119,4 @@ collector cannot compact at all: it does not know which words may be rewritten. 
 ## Status
 
 A record, not a plan (maintainer, 2026-11-19). Mark-compact and its marking scheme are decided when a
-microcontroller target of the GC heap is taken up; MicroPython itself is deferred (ROADMAP, phase 7).
+microcontroller target of the GC heap is taken up; MicroPython itself is deferred (ROADMAP, phase 8).

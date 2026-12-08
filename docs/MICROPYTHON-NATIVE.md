@@ -2,7 +2,7 @@
 title: MicroPython's native emitters - same design as our core; a reference for encoders (Xtensa above all), not a base for waboros on MicroPython
 kind: reference
 status: draft
-updated: 2026-11-19
+updated: 2026-12-08
 ---
 
 # MicroPython's native emitters as a reference for our micro-compilers
@@ -10,7 +10,7 @@ updated: 2026-11-19
 Maintainer's investigation, 2026-11-19; input for the micro-compiler track (D48, D60, D68) and for
 waboros on MicroPython. Checked against micropython `master` at `8901bf2` (2026-11-18), directories
 `py/` and `ports/unix`. A record only, not a plan: MicroPython is deferred as a target (ROADMAP,
-phase 7), and nothing here is scheduled.
+phase 8), and nothing here is scheduled.
 
 ## Summary
 
@@ -149,6 +149,6 @@ row, for the reasons above.
 
 ## Status
 
-A record, not a plan (maintainer, 2026-11-19). The `mpy` target is deferred (ROADMAP, phase 7); an
+A record, not a plan (maintainer, 2026-11-19). The `mpy` target is deferred (ROADMAP, phase 8); an
 Xtensa backend and how to use `asmxtensa.c` are decided when that phase or a micro-compiler for
 Xtensa is taken up.

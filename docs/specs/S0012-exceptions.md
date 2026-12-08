@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D19, D25, D30, D32, D34, D35, D39, D47, D51, R2, R3, S0001, S0002, S0003, S0004, S0011]
 owner: maintainer
-updated: 2026-11-25
+updated: 2026-12-08
 ---
 
 # S0012 Exception handling (exnref) on pyc, jit-x86_64 and jit-aarch64
@@ -60,7 +60,7 @@ Wasmtime.
   * GC, including `ref.test` and `ref.cast` on `exnref` (`cast.wast`).
   * Reclaiming exception objects before their store dies (Q3).
   * The public API for exceptions (`Exn`, `Tag` objects, host-thrown exceptions): phase 6.
-  * `mpy`: phase 7. The `pyc` mapping is chosen so that it carries over (Q6).
+  * `mpy`: phase 8. The `pyc` mapping is chosen so that it carries over (Q6).
   * Stack switching (`UnhandledTag`).
   * An optimisation of `throw` (native allocation, a static local catch as a plain jump), unless a
     measurement asks for it.
@@ -416,7 +416,7 @@ in a comment (REFERENCES.md).
     and `nonlocal` locals, about 80 lines.
   
   Recommendation: **(a)**, with the test. Do (b) when a real program hits it. MicroPython has
-  `try`/`except` with a per-entry handler push, which `mpy` measures in phase 7.
+  `try`/`except` with a per-entry handler push, which `mpy` measures in phase 8.
 * **Q7 `cast.wast`** (5 commands) needs `ref.test` and `ref.cast` (GC, 0xFB). Recommendation: keep
   them as expected failures until GC. Wiring the two opcodes for `exnref` alone would be GC code
   written early.

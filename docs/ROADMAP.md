@@ -2,13 +2,14 @@
 title: Roadmap
 kind: reference
 status: current
-updated: 2026-12-02
+updated: 2026-12-08
 ---
 
 # Roadmap
 
 Phases in order; each ends with tests green for what it claims. Numbers are measured, never estimated
-(BENCHMARKS.md).
+(BENCHMARKS.md). Phase order (maintainer, 2026-12-08): architectures (now phase 7) before the `mpy`
+target (now phase 8).
 
 ## Where to start
 
@@ -400,35 +401,7 @@ as its own step (D40, done 2026-11-02) -> guard pages (D29; done 2026-11-03) -> 
   jitdump file (names and code ranges), GDB's JIT interface, unwind info registered for the code, or
   frame pointers as a `Config` switch (measured first: Wasmtime always keeps them).
 
-## Phase 7 — `mpy` target
-*Status: not started.*
-
-* `.mpy` ahead of time and on-device source; `@native` where it helps; avoid the `mpy-cross` large
-  function bug (LESSONS.md 17).
-* Research: lower HIR to `@micropython.viper` code (machine-word ints, `ptr8/16/32` memory) so that
-  MicroPython's own emitters become native back ends on every MCU architecture its ports support
-  (Thumb, Xtensa, RISC-V, …) without an encoder of ours; inline assemblers (`asm_thumb`, `asm_xtensa`)
-  for the hottest functions (TARGETS.md, "MicroPython's own native emitters as JIT back ends").
-* Port the translator to run on MicroPython if on-device compilation is wanted.
-* **`pyc` output on MicroPython** (maintainer, 2026-11-27): not now. `pyc` stays as it is for
-  CPython and PyPy; running wasm as Python code on MicroPython is this phase's `mpy` question. What
-  breaks today and why a module dict is not enough is LESSONS 169; the probe is
-  `poc/mpy_pyc_probe.py` (CoreMark and 17 spec files pass on MicroPython 1.29 with its patches). The
-  design to evaluate first: functions in tables, exports and imports as small objects with
-  `__slots__` (type key, tail body, function), so the key travels with the function and nothing
-  leaks; measured against today's attributes on CPython and PyPy.
-* **A `.wbo` loader as a MicroPython module** (maintainer, 2026-11-26; a goal, no spec yet): the C
-  loader built without the compiler (S0017, `WABOROS_WITH_COMPILER=OFF`, and without GC or guard
-  where the device needs neither), as a user C module of the firmware or a dynamic native module
-  (natmod `.mpy`), so that MicroPython loads wasm compiled on a PC as machine code at run time,
-  swapped without reflashing, with host imports as MicroPython callables through D75's single
-  `host(ctx, slots, word)`; code copied into executable RAM (IRAM on ESP32; ARTIFACT's copy rule).
-  Why (the maintainer's experience on microcontrollers): wasm3 barely fits and is slow there, while
-  wasm2c is fast but needs the firmware rebuilt per module; a small loader plus `.wbo` keeps
-  compiled speed and dynamic loading. Needs the 32-bit format (v2), the Thumb/Xtensa backends behind
-  D68, explicit bounds; the loader's size per build comes from S0017's measurement step 6.1.
-
-## Phase 8 — more architectures
+## Phase 7 — more architectures
 *Status: not started.*
 
 * **Pointer (S0016, maintainer, 2026-11-24):** [S0016](specs/S0016-sljit-on-the-boundary.md),
@@ -482,6 +455,34 @@ as its own step (D40, done 2026-11-02) -> guard pages (D29; done 2026-11-03) -> 
   variant with its own spec and a measurement (D24, D33, D42); the candidates per level are in
   [ISA-LEVELS.md](ISA-LEVELS.md). For `jit-sljit` a level sets sljit's `cpu_feature_list` from the
   declared level, never from the running CPU.
+
+## Phase 8 — `mpy` target
+*Status: not started.*
+
+* `.mpy` ahead of time and on-device source; `@native` where it helps; avoid the `mpy-cross` large
+  function bug (LESSONS.md 17).
+* Research: lower HIR to `@micropython.viper` code (machine-word ints, `ptr8/16/32` memory) so that
+  MicroPython's own emitters become native back ends on every MCU architecture its ports support
+  (Thumb, Xtensa, RISC-V, …) without an encoder of ours; inline assemblers (`asm_thumb`, `asm_xtensa`)
+  for the hottest functions (TARGETS.md, "MicroPython's own native emitters as JIT back ends").
+* Port the translator to run on MicroPython if on-device compilation is wanted.
+* **`pyc` output on MicroPython** (maintainer, 2026-11-27): not now. `pyc` stays as it is for
+  CPython and PyPy; running wasm as Python code on MicroPython is this phase's `mpy` question. What
+  breaks today and why a module dict is not enough is LESSONS 169; the probe is
+  `poc/mpy_pyc_probe.py` (CoreMark and 17 spec files pass on MicroPython 1.29 with its patches). The
+  design to evaluate first: functions in tables, exports and imports as small objects with
+  `__slots__` (type key, tail body, function), so the key travels with the function and nothing
+  leaks; measured against today's attributes on CPython and PyPy.
+* **A `.wbo` loader as a MicroPython module** (maintainer, 2026-11-26; a goal, no spec yet): the C
+  loader built without the compiler (S0017, `WABOROS_WITH_COMPILER=OFF`, and without GC or guard
+  where the device needs neither), as a user C module of the firmware or a dynamic native module
+  (natmod `.mpy`), so that MicroPython loads wasm compiled on a PC as machine code at run time,
+  swapped without reflashing, with host imports as MicroPython callables through D75's single
+  `host(ctx, slots, word)`; code copied into executable RAM (IRAM on ESP32; ARTIFACT's copy rule).
+  Why (the maintainer's experience on microcontrollers): wasm3 barely fits and is slow there, while
+  wasm2c is fast but needs the firmware rebuilt per module; a small loader plus `.wbo` keeps
+  compiled speed and dynamic loading. Needs the 32-bit format (v2), the Thumb/Xtensa backends behind
+  D68, explicit bounds; the loader's size per build comes from S0017's measurement step 6.1.
 
 ## Open questions
 1. **Minimum Python.** Resolved by D19: 3.11 (the PoC's 3.8 and 3.4 `--legacy` measurements stay as
@@ -546,7 +547,7 @@ as its own step (D40, done 2026-11-02) -> guard pages (D29; done 2026-11-03) -> 
    2026-11-02): `aarch64.wasm`**, a port of the existing aarch64 backend (the smaller one): the Python
    `jit-aarch64` is a ready oracle, so every spec module and CoreMark is checked byte for byte, which
    validates the ported core and the toolchain before anything new is written. **Then the third
-   architecture**: riscv64 (phase 8) as a micro-compiler on the proven core instead of a third Python
+   architecture**: riscv64 (phase 7) as a micro-compiler on the proven core instead of a third Python
    backend, checked by the spec suite under QEMU against `pyc` and Wasmtime (no byte oracle there).
    **How a micro-compiler starts on a machine** (`pyc` runs it; it never compiles): (1) bootstrap, once
    per machine: `pyc` runs `riscv64.wasm` as an ordinary wasm program and feeds it its own wasm; it
