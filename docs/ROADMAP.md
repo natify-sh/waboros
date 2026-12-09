@@ -2,7 +2,7 @@
 title: Roadmap
 kind: reference
 status: current
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # Roadmap
@@ -446,6 +446,12 @@ as its own step (D40, done 2026-11-02) -> guard pages (D29; done 2026-11-03) -> 
   constants) still becomes one Python statement per operator, so 300 000 of them take ~1.5 GB in
   CPython's `compile()` (LESSONS 175); folding it at translation time (`pure_const` exists in
   `pyc/codegen.py`) is a codegen step of its own, with a measurement.
+* **`pyc` code shapes for CPython's JIT** (maintainer, 2026-12-09: not now): with CPython 3.15's JIT
+  on, `pyc` CoreMark moves +2.6 % (noise); short loop shapes run 10-30 % faster, word loads do not,
+  and loop bodies over ~30 statement pairs run 1.4-1.9 times slower (BENCHMARKS, "CPython 3.15 JIT on
+  `pyc`'s code shapes"). Shorter loop bodies or compact-int arithmetic would be a `pyc` speed
+  exception with its own spec, measured on CoreMark on CPython 3.11-3.15 with the JIT on and off and
+  on PyPy, slowing none of them.
 * **sljit patches upstream** (maintainer, 2026-12-02, S0020 Q2): the patch set the micro-compiler
   carries over the sljit pin so sljit generates for the target architecture inside wasm (the
   word type, no `cpuid`, no-op flush and W^X, pinned feature macros) is proposed to sljit later,
