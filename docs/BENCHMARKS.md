@@ -2788,3 +2788,77 @@ median of eight paired rounds, with per-round differences of both signs), and 3.
 level with 3.13. PyPy runs the same source about 17 times faster than CPython. The translation is
 under 0.1 s on CPython and about 0.3 s on PyPy (its `translate` is about eight times slower there,
 `compile` about the same); either is small against a CoreMark run of 15-22 s.
+
+## CPython 3.15 JIT on `pyc`'s code shapes: microbenchmarks (2026-12-09)
+
+Why the JIT does nothing for `pyc` CoreMark (the section above): each loop shape `pyc` emits, timed
+alone. Conditions as above (Intel Xeon @ 2.30 GHz, 4 vCPU, Linux 6.18 x86-64, no `taskset`); hosts
+CPython 3.13.18, CPython 3.15.0b4 with `PYTHON_JIT=0` and `=1` (checked through `sys._jit.is_enabled()`
+in every process), PyPy 7.3.23 (3.11.15). Each benchmark is one function with a counted loop of
+n = 5·10⁶ iterations over a 64 KiB `bytearray` memory; warm-up n/5, then 5 timed calls per process,
+3 processes per mode, modes alternated; the number is the median, in ns per iteration. Every run's
+checksum equals the 3.13 run's. The memory accessors (`U32`, `U16`, `P32`, ...) are copied verbatim
+from `src/waboros/targets/pyc/runtime.py`. The traces were read with `_testinternalcapi`
+(executors, uops per executor). The scripts were throwaway and are not in the repository.
+
+**ns per iteration** (on/off: 3.15 JIT on over JIT off, below 1 is faster; spread: the range of
+per-process medians; rerun: a second run of the same benchmark in a separate batch):
+
+| # | shape | 3.13 | 3.15 off | 3.15 on | on/off | rerun on/off | off spread | on spread | PyPy |
+|---|---|---|---|---|---|---|---|---|---|
+| 1a | i32 arithmetic with `& 0xFFFFFFFF` masks, full u32 values | 206.8 | 201.1 | 193.8 | 0.96 | 0.81 | 197.6-201.6 | 160.1-212.4 | 1.4 |
+| 1b | the same, values below 2³⁰ | 137.1 | 124.5 | 97.7 | 0.79 | 0.78 | 121.7-139.5 | 95.5-101.7 | 1.4 |
+| 2a | 1a plus sign extension | 247.5 | 213.8 | 186.8 | 0.87 | | 208.2-290.6 | 184.8-200.7 | 1.6 |
+| 2b | i32 add wrap: walrus and `if l > MAX: l -= 2**32` | 141.3 | 147.5 | 144.4 | 0.98 | 0.83 | 146.1-148.8 | 126.3-195.2 | 6.7 |
+| 3a | load through `U32(M, a)[0]` (`pyc` today) | 158.5 | 137.0 | 134.9 | 0.98 | 0.91 | 134.5-227.2 | 124.8-166.3 | 2.7 |
+| 3b | byte load `M[a]` | 106.8 | 78.5 | 54.8 | 0.70 | | 78.1-82.8 | 53.7-55.6 | 2.8 |
+| 4 | load through `int.from_bytes(M[a:a+4], 'little')` | 253.5 | 207.8 | 206.8 | 1.00 | 0.98 | 202.5-209.1 | 204.5-206.9 | 29.1 |
+| 5 | load through a `memoryview` cast to `'I'` (aligned) | 149.9 | 124.3 | 110.3 | 0.89 | | 123.9-131.4 | 109.1-111.7 | 31.9 |
+| 6a | store through `P32(M, a, v)` (`pyc` today) | 149.4 | 128.4 | 112.0 | 0.87 | 0.84 | 128.0-145.4 | 104.2-175.5 | 1.3 |
+| 6b | store through `struct.pack_into` | 150.7 | 137.4 | 111.0 | 0.81 | | 134.3-186.0 | 108.6-114.4 | 1.3 |
+| 6c | store through a `memoryview` cast | 140.0 | 128.5 | 106.3 | 0.83 | | 126.3-136.7 | 103.9-112.4 | 109.6 |
+| 7 | linked-list walk shaped like CoreMark's list loop | 133.6 | 135.9 | 111.4 | 0.82 | | 135.8-145.0 | 110.6-122.4 | 2.0 |
+| 8a | `block`/`br` as `pyc` emits it: nested `while True` with a `_br` flag | 202.7 | 186.2 | 163.9 | 0.88 | | 183.4-187.1 | 161.6-173.3 | 6.3 |
+| 8b | the same logic as plain structured control | 176.2 | 174.9 | 163.1 | 0.93 | | 172.2-186.9 | 158.5-171.0 | 6.7 |
+| 10a | call to a small arithmetic function | 142.6 | 149.2 | 129.0 | 0.87 | | 147.8-157.4 | 128.2-131.1 | 1.3 |
+| 10b | call to a CRC helper shaped like CoreMark's (two `U16` table loads) | 330.5 | 274.3 | 280.3 | 1.02 | 0.98 | 272.2-282.9 | 277.4-282.4 | 7.7 |
+| 10c | 10b with the helper inlined | 316.8 | 264.8 | 261.4 | 0.99 | 1.02 | 259.3-275.6 | 260.2-276.3 | 6.5 |
+| 11 | loop body updates a `global` (`pyc`'s stack-pointer global) | 159.9 | 159.8 | 127.1 | 0.80 | 0.85 | 155.0-215.7 | 120.3-165.1 | 1.3 |
+| 12a | 1a inside a function of about 47 000 bytes of bytecode | 184.0 | 174.5 | 154.2 | 0.88 | | 171.9-174.8 | 150.6-159.4 | 1.5 |
+| 12b | 12a with the loop in the middle of the function | 172.6 | 184.5 | 151.4 | 0.82 | | 182.1-184.6 | 147.6-155.4 | 1.4 |
+| 9c | loop body of 100 statement pairs (u32 arithmetic) | 106.1 | 119.1 | 222.2 | **1.87** | | 118.7-119.3 | 221.2-228.6 | 1.3 |
+| 9a | loop body of 5 statement pairs | 129.8 | 129.7 | 114.4 | 0.88 | | 127.8-129.8 | 111.8-117.7 | 1.4 |
+
+9c and 9a are per statement pair. The spread with the JIT on is often wider than the effect (1a, 3a);
+the rerun column is the check.
+
+**Loop-body length** (3.15, JIT off against on, ns per statement pair; K statement pairs per loop body;
+"u32": full u32 values as in 1a, "< 2³⁰": as in 1b):
+
+| K | 5 | 10 | 20 | 30 | 40 | 50 | 75 | 100 | 200 |
+|---|---|---|---|---|---|---|---|---|---|
+| u32: on/off | 0.98 | 1.08 | 1.11 | 1.51 | 1.39 | 1.81 | 1.68 | 1.66 | 1.21 |
+| u32: executors | 1 | 1 | 1 | 2 | 1 | 6 | 7 | 8 | 1 |
+| < 2³⁰: on/off | 0.88 | 0.97 | 0.95 | 0.99 | 0.96 | 0.96 | 1.01 | 1.18 | 1.80 |
+| < 2³⁰: executors | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 2 | 3 |
+
+**Traces.** No executor was longer than 1 539 uops; a statement pair takes 75-80 uops, so a trace ends
+after about 20 pairs, and a longer body runs as several executors, or falls back to the interpreter
+for the part no trace covers. In 1a, 7 of the 10 binary operations stay the generic `_BINARY_OP` (the
+operands are not compact ints above 2³⁰); in 1b, 4 of 10. Traces 9c: 12 executors, 967 generic
+`_BINARY_OP`. The CoreMark translation has 126 loops; five have bodies over 100 lines (two of them
+about 1 280 lines).
+
+Reading (measured): with the JIT on, most short shapes run 10-30 % faster, the best case being a byte
+load (0.70) and arithmetic on values below 2³⁰ (0.79); the loads `pyc` uses for words (3a,
+`int.from_bytes`, the CRC helper) are within noise; a loop body longer than about 30 statement pairs
+of u32 arithmetic runs 1.4-1.9 times slower than with the JIT off. PyPy runs every shape 7-150 times
+faster than CPython, except the `memoryview` ones: the load (5) only about 4 times, the store (6c)
+about as slow as CPython (as the PoC found for `--trust-align`).
+
+Reading (inferred, not measured on CoreMark): CoreMark's time goes mostly to word loads and stores and
+to u32 arithmetic, which the JIT barely speeds up, and to long loop bodies, which it slows down; the two
+cancel out, which would explain the +2.6 % above. No change of the memory accessor alone unlocks the
+JIT: the alternatives (4, 5) are not faster than `U32` on CPython and much slower on PyPy. Any `pyc`
+change aimed at this (shorter loop bodies, compact-int arithmetic) needs its own spec and a CoreMark
+measurement on every host of the previous section, with the JIT on and off.
