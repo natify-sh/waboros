@@ -2,8 +2,12 @@
 title: README
 kind: guide
 status: current
-updated: 2026-11-05
+updated: 2026-12-09
 ---
+
+<div align="center">
+  <img alt="waboros" src="docs/branding/logo/waboros-654FF0.svg" width="100" height="100"/>
+</div>
 
 # waboros
 
