@@ -677,6 +677,12 @@ jobs:
         env:
           ASAN_OPTIONS: handle_segv=0:detect_leaks=0
           UBSAN_OPTIONS: handle_segv=0
+      # S0017 step 6.1: RAM at run time of waboros_run on aarch64, natively (an RSS under qemu-user is QEMU's); the
+      # table goes to the log (BENCHMARKS.md, "C loader: build sizes and RAM at run time"); gdb and valgrind from apt
+      - run: |
+          set -o pipefail
+          command -v valgrind && command -v gdb || { sudo apt-get update -q && sudo apt-get install -y -q valgrind gdb; }
+          uv run python tools/loader_sizes.py --ram | tee ram-aarch64.txt
       - run: uv run python -m tests.spec.run --engine jit-aarch64 --json spec-jit-aarch64.json
       - run: uv run python -m tests.spec.run --engine auto
       # S0014 test plan: the same through artifact files, natively (written thin, loaded)

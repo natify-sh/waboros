@@ -2595,6 +2595,149 @@ with `jit-aarch64`, alternated three times per mode; it/s:
 The same conclusion: the two loaders run the same code at the same speed (within 0.2 %).
 
 
+## C loader: build sizes and RAM at run time (S0017 step 6.1, 2026-12-09)
+
+The inputs of S0017's Open question 1 (are the no-compiler and no-GC builds worth having). Everything comes from
+`tools/loader_sizes.py` (`uv run python tools/loader_sizes.py [--arch x86_64|aarch64]` for flash, `--ram` for RAM);
+builds are in `build/sizes-*`.
+
+Conditions: Intel Xeon @ 2.30 GHz, 4 vCPU, Linux x86-64 (Ubuntu 24.04, glibc 2.39), branch `gc`, the step's tree. gcc 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1) for x86-64; `aarch64-linux-gnu-gcc` 13.3.0 with glibc
+2.39 (`libc6-dev-arm64-cross` 2.39-0ubuntu8cross1) cross-compiles aarch64 (flash only; aarch64 RAM is CI-only,
+below). CMake 3.28.3, gdb 15.1, valgrind 3.22.0. The compiler is not built: `WABOROS_WITH_COMPILER` is inert (D68,
+S0020 do not exist yet). Flags: `-DWABOROS_SLJIT=OFF -DWABOROS_BUILD_TESTS=OFF -DWABOROS_LOADER_SHARED=OFF`,
+`-DCMAKE_EXE_LINKER_FLAGS=-static`, `-g` (does not change the code; stripped away below), `-Os -DNDEBUG`
+(`MinSizeRel`) or `-O2 -DNDEBUG` (`Release`, with `CMAKE_C_FLAGS_RELEASE` set to `-O2`: CMake's own is `-O3`),
+LTO = `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`; no collector embedded (`WABOROS_COLLECTOR_WBO` empty: the
+collector is a file, below). No warnings in any build's output (the script prints any).
+
+### A. Flash: `size` (text + data) after `strip` of a static `waboros_run`
+
+Bytes. The two builds that exist are "no compiler" (`WABOROS_WITH_GC=ON`) and "neither" (`WABOROS_WITH_GC=OFF`).
+**"full" and "no GC" are not built: they are "no compiler" and "neither" plus the text + data of the stripped
+`libwaboros_sljit.so` of S0016 (shared library, the whole sljit API) built at the same flags, as the stand-in for the
+compiler's sljit part.** The compiler's own C port (about 5 400 Python lines, S0017 "Measurements to take") is not
+in any number. The static-library form of `waboros_sljit` is not used for the stand-in: it is built with
+`SLJIT_CONFIG_STATIC`, where sljit's functions are `static` and only those the shim's own wrappers reach stay (a
+first run linked it whole-archive into `waboros_run`: +4 912 B at `-Os` without LTO, +0 with LTO). `static int main` is
+`int main(void){return 0;}` built and stripped the same way: what a static glibc costs by itself.
+
+x86-64:
+
+| opt | LTO | static `int main` | sljit (.so) | full | no compiler | no GC | neither |
+|---|---|---|---|---|---|---|---|
+| -Os | off | 690,837 | 59,178 | 975,141 | 915,963 | 954,565 | 895,387 |
+| -Os | on | 690,837 | 59,190 | 971,526 | 912,336 | 950,110 | 890,920 |
+| -O2 | off | 690,837 | 77,957 | 1,018,048 | 940,091 | 993,208 | 915,251 |
+| -O2 | on | 690,837 | 78,197 | 1,016,693 | 938,496 | 987,885 | 909,688 |
+
+aarch64 (cross):
+
+| opt | LTO | static `int main` | sljit (.so) | full | no compiler | no GC | neither |
+|---|---|---|---|---|---|---|---|
+| -Os | off | 523,155 | 49,257 | 739,601 | 690,344 | 722,665 | 673,408 |
+| -Os | on | 523,155 | 49,257 | 737,995 | 688,738 | 712,763 | 663,506 |
+| -O2 | off | 523,155 | 58,891 | 767,667 | 708,776 | 740,219 | 681,328 |
+| -O2 | on | 523,155 | 58,875 | 761,085 | 702,210 | 738,565 | 679,690 |
+
+Collector thin `.wbo` (a file the program supplies, not in the binary; `tests.cloader.collector.collector_file`):
+x86-64 guard 11,432 B, explicit 11,592 B; aarch64 guard 11,136 B, explicit 11,264 B.
+
+What the two builds remove (bytes and share), computed from the tables:
+
+| arch, opt, LTO | no compiler removes: sljit | of "full" | of "full" above `int main` | no GC removes: `gc.c`, `collector_wasm.c` | of "no compiler" | of "no compiler" above `int main` |
+|---|---|---|---|---|---|---|
+| x86-64 -Os off | 59,178 | 6.1 % | 20.8 % | 20,576 | 2.2 % | 9.1 % |
+| x86-64 -Os on | 59,190 | 6.1 % | 21.1 % | 21,416 | 2.3 % | 9.7 % |
+| x86-64 -O2 off | 77,957 | 7.7 % | 23.8 % | 24,840 | 2.6 % | 10.0 % |
+| x86-64 -O2 on | 78,197 | 7.7 % | 24.0 % | 28,808 | 3.1 % | 11.6 % |
+| aarch64 -Os off | 49,257 | 6.7 % | 22.8 % | 16,936 | 2.5 % | 10.1 % |
+| aarch64 -Os on | 49,257 | 6.7 % | 22.9 % | 25,232 | 3.7 % | 15.2 % |
+| aarch64 -O2 off | 58,891 | 7.7 % | 24.1 % | 27,448 | 3.9 % | 14.8 % |
+| aarch64 -O2 on | 58,875 | 7.7 % | 24.7 % | 22,520 | 3.2 % | 12.6 % |
+
+With a static glibc the floor (`int main`) is 523-691 KB of every number, so the shares "above `int main`" are the
+ones that say what the loader and its options cost. The no-GC share of "full" above `int main` is 7.2-8.8 % on
+x86-64 and 7.8-11.7 % on aarch64.
+
+### B. RAM at run time, x86-64
+
+`waboros_run` at `-Os`, LTO on, in the two builds that run (the stand-in cannot run: the compiler's RAM, at
+instantiation and at compile time, is **unmeasured until S0020**). Static binary for the mappings, `VmHWM` and
+`data+bss`; a **dynamic** build with the same flags for the heap (valgrind cannot intercept the malloc of a static
+binary: massif reports 0 B for it). Modules, files from `tests.cloader` and the script (both bounds modes,
+thin files of `jit-x86_64`): `small` (`v1-small.wasm`, export `add 40 2`, with the collector file); CoreMark
+(`setup --wiring`, 19.5 s); `gcmod`, a module written for this step (the WAT is in `tools/loader_sizes.py`: 400 000
+iterations, each one a `struct.new` linked to the previous one and an `array.new` of 16 i32, the list dropped every
+1 024 iterations), with the collector file. In the no-GC build, `small` and `gcmod` are refused at load (exit 1:
+`heap` 1 files).
+
+How each column was taken (nothing in `waboros_run` changed):
+
+* **data+bss**: `size` of the stripped static binary. `int main`: 44.8 KiB; no compiler 45.8 KiB (24,136 + 22,760 B);
+  neither 45.7 KiB (24,040 + 22,792 B). The stand-in's own `.data`+`.bss` (stripped `libwaboros_sljit.so`): 2,848 B
+  on x86-64 (2,752 B on aarch64), not run.
+* **heap peak**: valgrind massif (`--smc-check=all-non-file`, the dynamic build), the largest `mem_heap_B` +
+  `mem_heap_extra_B` (malloc's headers). CoreMark was killed after 60 s (SIGTERM; massif writes its file); the peak
+  is reached at start. The peak includes `waboros_run`'s own file buffers (its `slurp` starts at 64 KiB), not only
+  the loader's.
+* **heap after instantiation**: glibc's `malloc_stats` "in use bytes", called by gdb at the first entry into
+  `call_func` of the dynamic build (so: after the instance exists, before anything runs; includes libc's own
+  allocations, for instance the stdio buffer).
+* **mapped memory by kind**: gdb breakpoints on `os_reserve`, `os_commit` and `os_exec_map` of the static build,
+  with the caller named from the backtrace (`gc.c`: the GC heap; `waboros_store_new`: the value stack; the rest of
+  `instance.c`: the module's linear memories; `os_exec_map`: code, rounded to pages). "res" is the bytes
+  reserved (`PROT_NONE`, address space), "com" the union of the ranges made read-write (committed; most of it is
+  never touched, so it is not RSS). Tables are `calloc`ed, so they are in the heap columns, not in the memory
+  column. `massif --pages-as-heap=yes` was tried on `small`: its peak is 8.66 GB, the two reservations, and it
+  does not see the later `mprotect` commits, so it is **not seen by massif**: committed against reserved; the
+  figures above come from the breakpoints.
+* **VmHWM**: `/proc/<pid>/status` read in a loop until the process ends (wait4's `ru_maxrss` starts at the
+  parent's RSS and is not usable); one run per row, so a few KiB of noise (the CoreMark rows of one build differ by
+  8 KiB). `VmHWM - main` subtracts the static `int main`'s, 668 KiB, the largest of 20 runs; single runs of it gave
+  576, 648 and 668 KiB over the session, so that column is good to about +-50 KiB.
+* **collections**: the hits of a gdb breakpoint on `collect` (the no-compiler build only; `-` where there is no GC).
+
+KiB unless GiB:
+
+| build | module | bounds | data+bss | heap peak | heap after inst. | code | memory res / com | GC heap res / com | value stack (com) | collections | VmHWM | VmHWM - main |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| no compiler | small | guard | 46 | 109 | 49 | 4 | 4.0 GiB / 64 | 4.0 GiB / 2,176 | 1,024 | 0 | 1,020 | 352 |
+| no compiler | small | explicit | 46 | 108 | 48 | 4 | 4.0 GiB / 64 | 4.0 GiB / 2,176 | 1,024 | 0 | 1,012 | 344 |
+| no compiler | core | guard | 46 | 158 | 85 | 36 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | 0 | 1,104 | 436 |
+| no compiler | core | explicit | 46 | 146 | 81 | 44 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | 0 | 1,096 | 428 |
+| no compiler | gcmod | guard | 46 | 218 | 42 | 4 | 0 / 0 | 4.0 GiB / 2,176 | 1,024 | 36 | 2,952 | 2,284 |
+| no compiler | gcmod | explicit | 46 | 217 | 41 | 8 | 0 / 0 | 4.0 GiB / 2,176 | 1,024 | 36 | 2,952 | 2,284 |
+| neither | small | guard | refused (exit 1) | | | | | | | | | |
+| neither | small | explicit | refused (exit 1) | | | | | | | | | |
+| neither | core | guard | 46 | 158 | 85 | 36 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | - | 1,100 | 432 |
+| neither | core | explicit | 46 | 146 | 81 | 44 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | - | 1,100 | 432 |
+| neither | gcmod | guard | refused (exit 1) | | | | | | | | | |
+| neither | gcmod | explicit | refused (exit 1) | | | | | | | | | |
+
+Guard mode ran under valgrind and gdb without trouble (no fault is taken by these modules, so the handler itself
+was not exercised under valgrind). aarch64 RAM: CI job `arm64` prints the same table (step "S0017 step 6.1"); its
+result is to be added here from the log.
+
+### Reading, for Open question 1
+
+* **Flash, no compiler** removes the stand-in's 59 KB (x86-64) and 49 KB (aarch64) at `-Os` with LTO, 6-7 % of
+  the "full" binary and about a fifth of what the binary has above a static `int main` (21 % and 23 %); at `-O2`
+  78 KB and 59 KB. The compiler's own port is not counted, so the real saving is larger.
+* **Flash, no GC** removes 17-29 KB (2.2-3.9 % of the no-compiler binary, 9-15 % above `int main`; 7-12 % of
+  "full" above `int main`). The measured numbers do not order with the optimisation level or LTO (aarch64 `-Os`
+  16.9 KB without LTO, 25.2 KB with it; `-O2` 27.4 and 22.5 KB).
+* **RAM, no GC** saves, in the same two builds on the one module both run (CoreMark): `data+bss` 64 B (45.8 against
+  45.7 KiB), the heap peak and the heap after instantiation: equal to the KiB (158/85 and 146/81), `VmHWM` 1,096-1,104
+  against 1,100 KiB (inside the noise). The build exists to refuse GC files; a program that uses the GC
+  (`gcmod`) pays 2,176 KiB committed in the GC heap (4.0 GiB of address space reserved) and 2,284 KiB of `VmHWM`
+  above `int main`, and `small` 344-352 KiB, in the no-compiler build, but that is the program's, and the no-GC
+  build cannot run it.
+* **RAM, no compiler**: the loader's side is the figures above (a CoreMark run costs 428-436 KiB of `VmHWM` above
+  `int main`, `small` 344-352 KiB; the value stack's 1,024 KiB are committed but not all touched, as `small`'s
+  344-352 KiB shows). The compiler's RAM is
+  unmeasured until S0020; its static RAM is, per the stand-in, 2.8 KB (x86-64) and 2.7 KB (aarch64).
+
+
 ## CoreMark on `pyc` across Python hosts, CPython 3.15 JIT (2026-12-09)
 
 The same translation of CoreMark run by four Python hosts; the point is CPython 3.15's experimental JIT

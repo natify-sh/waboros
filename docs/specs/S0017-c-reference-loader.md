@@ -2070,3 +2070,12 @@ When approved and implemented:
   program's, for `waboros_run` in the four builds on three modules, x86-64 here and aarch64 in CI
   `arm64` ("Measurements to take"). Open question 1 is decided on flash and RAM. 6.1's tools budget
   goes from ~40 to ~120 lines.
+* 2026-12-09: step 6.1 measured (BENCHMARKS.md, "C loader: build sizes and RAM at run time"; `tools/loader_sizes.py`,
+  CI step in `arm64`): flash for four builds × `-Os`/`-O2` × LTO on/off × x86-64/aarch64 (aarch64 cross-compiled; "full"
+  and "no GC" add the stripped text + data of `libwaboros_sljit.so`, the full sljit API, as the stand-in), the collector's
+  thin file per architecture and mode, and RAM at run time on x86-64 (static RAM, heap by massif and `malloc_stats`,
+  mapped memory by kind by gdb breakpoints, `VmHWM`) for the no-compiler and no-GC builds on `small`, CoreMark and a
+  collecting GC module. CI only: the aarch64 RAM table (job `arm64` prints it; its numbers are to be added to
+  BENCHMARKS.md). Unmeasured until S0020: the compiler's own size and RAM. Open question 1 is not yet answered here.
+  **Size:** Python ~300 lines of `tools/loader_sizes.py` (budget ~120: three tools, two architectures and the
+  cross build in one script), CI +8.
