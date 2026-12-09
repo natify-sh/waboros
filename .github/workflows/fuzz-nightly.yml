@@ -3,7 +3,8 @@ name: fuzz-nightly
 # wasm-tools smith modules, on the structured --gen modules and on smith modules with reference
 # types, GC and exceptions (--refs: each engine in a process of its own, S0013 7.4). Never blocking: it is outside `ci`
 # and `platforms`, the fuzz step cannot fail the job, and a divergence is a finding to triage later
-# (the module and a description are kept in the artifact), not a red build.
+# (the module and a description are kept in the artifact), not a red build. Job cloader-fuzz: libFuzzer over the
+# C loader's reader (S0017 item 9), on x86-64 and aarch64, never blocking either.
 on:
   schedule:
     - cron: "17 2 * * *"  # off-peak
@@ -54,5 +55,52 @@ jobs:
           path: |
             fuzz-out
             fuzz-out-*.log
+          retention-days: 14
+          if-no-files-found: ignore
+  cloader-fuzz:
+    # S0017 item 9 (step 6c, A7): native/tests/loader/fuzz_read.c, libFuzzer over waboros_module_load with a fresh
+    # engine per input, under ASan and UBSan, five minutes per architecture, seeded by the corpus that
+    # tests/cloader/test_corpus.py writes (build/cloader-seeds). A crash fails this job only; its input is in the artifact
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { submodules: true }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with: { cache-python: true }
+      - run: uv sync --python 3.13
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .cache/spec
+          key: spec-${{ runner.os }}-${{ hashFiles('tests/spec/fetch.py', 'tests/spec/spectest.wat') }}
+      - run: uv run python tests/spec/fetch.py
+      # the seeds: the corpus through the shim (build/native); Clang's sanitizer runtime from apt only if missing
+      - run: |
+          cmake -S native -B build/native && cmake --build build/native
+          uv run pytest -q tests/cloader/test_corpus.py
+          echo "seeds: $(ls build/cloader-seeds | wc -l)"
+          echo 'int main(void) { return 0; }' | clang -fsanitize=address,undefined -x c - -o "$RUNNER_TEMP/probe" || {
+            sudo apt-get update -q && sudo apt-get install -y -q "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"; }
+          cmake -S native -B build/fuzz -DCMAKE_C_COMPILER=clang -DWABOROS_SLJIT=OFF -DWABOROS_FUZZ=ON \
+            -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all"
+          cmake --build build/fuzz --target waboros_fuzz_read
+      - run: |
+          set -o pipefail  # a crash or a libFuzzer error fails this job (the log keeps the whole report)
+          test -n "$(ls -A build/cloader-seeds)"
+          mkdir -p fuzz-crash
+          ASAN_OPTIONS=handle_segv=0 build/fuzz/waboros_fuzz_read -max_total_time=300 -artifact_prefix=fuzz-crash/ \
+            build/cloader-seeds 2>&1 | tee cloader-fuzz.log | tail -n 40
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cloader-fuzz-${{ matrix.os }}
+          path: |
+            fuzz-crash
+            cloader-fuzz.log
           retention-days: 14
           if-no-files-found: ignore

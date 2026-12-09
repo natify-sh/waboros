@@ -26,6 +26,7 @@ option(WABOROS_SLJIT "build waboros_sljit (S0016) and its tests" ${_sljit_defaul
 option(WABOROS_SLJIT_SHARED "build a shared library (ctypes, tests); static otherwise" ${PROJECT_IS_TOP_LEVEL})
 option(WABOROS_SLJIT_DEBUG "sljit's SLJIT_DEBUG and SLJIT_VERBOSE" OFF)
 option(WABOROS_BUILD_TESTS "build and register the ctest self-tests" ${PROJECT_IS_TOP_LEVEL})
+option(WABOROS_FUZZ "the libFuzzer target waboros_fuzz_read (Clang; S0017 item 9)" OFF)
 
 if(WABOROS_LOADER)
   if(MSVC)
@@ -67,6 +68,14 @@ if(WABOROS_LOADER)
     set_target_properties(waboros_loader_shared PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     list(APPEND _loader_targets waboros_loader_shared)
   endif()
+  # S0017 step 6c (A6): the Win64 test build, tests only: on Linux x86-64 `entry` is the Win64 one called as ms_abi,
+  # `dispatch` is ms_abi and a file's win64 record is the running one (WABOROS_TEST_WIN64; ctest loader_link_win64)
+  if(WABOROS_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+     AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_library(waboros_loader_win64 STATIC ${_loader_src})
+    target_compile_definitions(waboros_loader_win64 PUBLIC WABOROS_TEST_WIN64=1)  # test_link.c checks the entry
+    list(APPEND _loader_targets waboros_loader_win64)
+  endif()
   foreach(_t ${_loader_targets})
     waboros_c99(${_t})
     set_target_properties(${_t} PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -91,6 +100,13 @@ if(WABOROS_LOADER)
   target_link_libraries(waboros_run PRIVATE waboros_loader)
   waboros_c99(waboros_run)
   target_compile_options(waboros_run PRIVATE ${_warn})
+  if(WABOROS_FUZZ)  # item 9 (A7): CMAKE_C_FLAGS has -fsanitize=fuzzer-no-link,...; libFuzzer's main is linked here alone
+    add_executable(waboros_fuzz_read tests/loader/fuzz_read.c)
+    target_link_libraries(waboros_fuzz_read PRIVATE waboros_loader)
+    target_link_options(waboros_fuzz_read PRIVATE -fsanitize=fuzzer)
+    waboros_c99(waboros_fuzz_read)
+    target_compile_options(waboros_fuzz_read PRIVATE ${_warn})
+  endif()
 endif()
 
 if(WABOROS_SLJIT)
@@ -169,6 +185,13 @@ if(WABOROS_BUILD_TESTS)
         waboros_c99(waboros_test_link)
         target_compile_options(waboros_test_link PRIVATE ${_warn})
         add_test(NAME loader_link COMMAND waboros_test_link "${_hostfile}")
+        if(TARGET waboros_loader_win64)  # step 6c (A6): the same file and checks in the Win64 convention
+          add_executable(waboros_test_link_win64 tests/loader/test_link.c)
+          target_link_libraries(waboros_test_link_win64 PRIVATE waboros_loader_win64)
+          waboros_c99(waboros_test_link_win64)
+          target_compile_options(waboros_test_link_win64 PRIVATE ${_warn})
+          add_test(NAME loader_link_win64 COMMAND waboros_test_link_win64 "${_hostfile}")
+        endif()
       endif()
       # S0017 steps 4a and 6a: the guard handler, built on Linux glibc x86-64 and aarch64 (os_posix.c): its chaining, with a
       # second copy of the loader (the shared library, dlopen'd), and the host-import file in guard mode.

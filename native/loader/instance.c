@@ -814,7 +814,7 @@ static int push_frame(waboros_store *s, uint64_t v) { /* check mode: `walk_vsp.a
 	return 0;
 }
 
-static int32_t dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
+static int32_t WABOROS_HOSTCALL dispatch(uint64_t *ctx, uint64_t *slots, uint32_t word) {
 	static const uint8_t N[LIBCALLS] = {1, 3, 5, 1, 4, 1};             /* max(arguments, results) */
 	static const uint8_t G[GC_SERVICES - 1] = {1, 4, 4, 4, 6, 6, 6}; /* the same, the GC group */
 	waboros_instance *in = (waboros_instance *)(void *)((uint8_t *)ctx - offsetof(waboros_instance, ctx));

@@ -38,6 +38,16 @@ typedef struct {
 } waboros_runtime;
 const waboros_runtime *waboros_runtime_get(void); /* NULL: none for this host (or no memory) */
 int32_t waboros_enter(uintptr_t entry, uint64_t *ctx, uint64_t *frame, uintptr_t c_entry);
+/* The host's convention at the boundary: `entry` is called in it and `dispatch` is called in it by a
+ * file's bridge. The Win64 test build (S0017 "CMake", A6; tests only) runs Win64 on Linux x86-64. */
+#if defined(WABOROS_TEST_WIN64)
+#if !defined(__x86_64__) || defined(_WIN32) || !defined(__GNUC__)
+#error "WABOROS_TEST_WIN64 is the Linux x86-64 test build (GCC or Clang)"
+#endif
+#define WABOROS_HOSTCALL __attribute__((ms_abi))
+#else
+#define WABOROS_HOSTCALL
+#endif
 
 /* ---------------------------------------------------------------- the reader's results (read.c) */
 typedef struct {

@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # Lessons
@@ -1371,7 +1371,9 @@ What went wrong or surprised us while building the PoC, so it is not found again
     ASAN_OPTIONS=detect_leaks=0 WABOROS_LOADER_LIB=build/asan`, and the spec runner's children
     inherit it, so the whole spec list runs with the C loader instrumented (S0017 step 3a: 63 269
     passed, no report). Rule: check which sanitizer runtime is installed before naming a compiler in
-    an acceptance command. Found: 2026-12-02.
+    an acceptance command. Found: 2026-12-02. *(2026-12-09, S0017 step 6c: the container now has
+    `libclang-rt-18-dev`, so Clang `address,undefined,function` and libFuzzer link and run here too;
+    the rule stands.)*
 
 172. **"No maximum" as ~0 is a value a table64 can declare.** The C reader kept an absent maximum as
     `max = 2^64 - 1`, and linking read ~0 as "none", so an importer declaring the maximum
@@ -1414,3 +1416,13 @@ What went wrong or surprised us while building the PoC, so it is not found again
     Rule: a test that loads a guard file asks the build (`shim.guard_handler()`) whether step 5 can
     pass, and states both outcomes; S0014's order of checks decides which refusal comes first.
     Found: S0017 step 6a under QEMU, 2026-12-08.
+
+177. **Under `set -e`, a failure on the left of `&&` does not stop the script.**
+    A CI check of a sanitizer build's output was first written as
+    `r=$(waboros_run …) && test "$r" = "i32 42"`. Bash's `errexit` ignores every command of an
+    `&&` or `||` list except the last. A program that printed the right result and then aborted
+    in a sanitizer check would leave the list failing, and the loop would go on with the step still
+    green. This matters for sanitizer runs because a report ends the program after its output
+    (in cleanup, in `free`). Rule: in a CI step, check the program's exit status in its own command
+    (`r=$(prog); test "$r" = …`), not on the left of `&&`. Found: S0017 step 6c, while writing the
+    step, 2026-12-09.

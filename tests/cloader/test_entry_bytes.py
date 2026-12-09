@@ -1,10 +1,13 @@
-"""S0017 steps 2 and 6a: the runtime's `entry` and `sp_stub` bytes in native/loader/entry.c are
-the ones `targets/jit/x86_64/entry.py` builds for a SysV host (`x86_64.runtime("sysv")`) and
-`aarch64/entry.py` for AAPCS64 (`aarch64.runtime()`): the C loader carries the oracle's bytes, not
-a copy that drifts. Reads the C source; runs on any host."""
+"""S0017 steps 2, 6a and 6c: the runtime's `entry` and `sp_stub` bytes in native/loader/entry.c are
+the ones `targets/jit/x86_64/entry.py` builds for a SysV host (`x86_64.runtime("sysv")`), for a
+Win64 host (`x86_64.runtime("win64")`: the Win64 test build, A6) and `aarch64/entry.py` for
+AAPCS64 (`aarch64.runtime()`): the C loader carries the oracle's bytes, not a copy that drifts.
+Reads the C source; runs on any host."""
 
 import re
 from pathlib import Path
+
+import pytest
 
 from waboros.targets.jit.x86_64 import runtime
 
@@ -24,13 +27,14 @@ def _define(text: str, name: str) -> int:
     return int(m.group(1))
 
 
-def test_sysv_entry_and_sp_stub_are_entry_py() -> None:
-    text = SRC.read_text(encoding="utf-8")
-    blob, (entry_ret, sp_stub), saved = runtime("sysv")
-    assert _array(text, "ENTRY_SYSV") == blob
-    assert _define(text, "ENTRY_SYSV_RET") == entry_ret
-    assert _define(text, "SP_STUB_SYSV") == sp_stub
-    assert _define(text, "ENTRY_SYSV_SAVED") == saved
+@pytest.mark.parametrize("conv", ["sysv", "win64"])
+def test_x86_64_entry_and_sp_stub_are_entry_py(conv: str) -> None:
+    text, c = SRC.read_text(encoding="utf-8"), conv.upper()
+    blob, (entry_ret, sp_stub), saved = runtime(conv)
+    assert _array(text, f"ENTRY_{c}") == blob
+    assert _define(text, f"ENTRY_{c}_RET") == entry_ret
+    assert _define(text, f"SP_STUB_{c}") == sp_stub
+    assert _define(text, f"ENTRY_{c}_SAVED") == saved
 
 
 def test_aapcs64_entry_and_sp_stub_are_entry_py() -> None:

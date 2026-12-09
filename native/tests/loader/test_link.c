@@ -4,12 +4,17 @@
  * function and `env`, an i32 result is masked to 32 bits, the paths through the import's record
  * (`f`), a table element (`ind`, the thunk), `return_call` (`tail`) and the memory.grow libcall,
  * the statuses a host returns (3, 11, 14, a private one, 13 with and without a text), a type that is
- * not exactly the import's (A3), a nested call from a host function, and an interrupt. x86-64 SysV. */
+ * not exactly the import's (A3), a nested call from a host function, and an interrupt. x86-64 SysV,
+ * AAPCS64, and (ctest loader_link_win64, S0017 step 6c, A6) x86-64 Win64 on Linux: the loader built
+ * with WABOROS_TEST_WIN64 calls the Win64 `entry` and the file's `win64` bridge calls an ms_abi `dispatch`. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "waboros.h"
+#ifdef WABOROS_TEST_WIN64
+#include "internal.h"
+#endif
 
 static int bad;
 #define CHECK(c)                                                                 \
@@ -105,6 +110,9 @@ int main(int argc, char **argv) {
 	CHECK(waboros_instantiate(s, m, im, 2, &in, &e) == WABOROS_E_LINK); /* env.k is i64 -> i64 (A3) */
 	CHECK(waboros_host_func(s, k, &kc, &ftk, &im[1], &e) == WABOROS_OK);
 	CHECK(waboros_instantiate(s, m, im, 2, &in, &e) == WABOROS_OK);
+#ifdef WABOROS_TEST_WIN64 /* not the SysV build by mistake: endbr64; push rbx; push rsi; push rdi */
+	CHECK(waboros_runtime_get() && !memcmp((const void *)waboros_runtime_get()->entry, "\xf3\x0f\x1e\xfa\x53\x56\x57", 7));
+#endif
 	if (bad || !in) return 1;
 	CHECK(call(s, in, "f", 5, &r, &e) == 0 && r == 6 && he.calls == 1); /* masked: the upper half is 0 */
 	CHECK(call(s, in, "g", 21, &r, &e) == 0 && r == 42 && kc == 1);

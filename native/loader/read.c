@@ -835,8 +835,8 @@ static void parse_header(Ld *L) {
 
 /* ----------------------------------------------------------------------------- the trampolines (S0014 Q2) */
 static const char *const CONV[3] = {"sysv", "win64", "aapcs64"};
-#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-#define RUN_WIN64 1 /* the host calls in Win64: its record is the running one */
+#if (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))) || defined(WABOROS_TEST_WIN64)
+#define RUN_WIN64 1 /* the host calls in Win64 (or the Win64 test build): its record is the running one */
 #else
 #define RUN_WIN64 0
 #endif

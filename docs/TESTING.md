@@ -220,6 +220,19 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   a nested call, an interrupt). Sanitizers (item 8): here, GCC `address,undefined` builds `build/asan`, runs
   `ctest -R loader_` and, with GCC's runtimes preloaded, the step-3 (now step-5) list through the shim (LESSONS 171); CI's
   `sljit` job installs Clang's sanitizer runtime and runs `ctest -R loader_` with `address,undefined,function`.
+  S0017 step 6c: ctest `loader_link_win64` runs the same `test_link.c` on the same file against
+  `waboros_loader_win64`, the loader built with `WABOROS_TEST_WIN64` on Linux x86-64 (A6): the Win64 `entry`
+  called as `ms_abi`, the file's `win64` record running, `dispatch` an `ms_abi` function. The test asserts that
+  the entry is the Win64 one. Without `ms_abi` on `dispatch`, with the SysV record running, or with `entry`
+  called as SysV, it fails. Item 8 on both architectures (A9): CI `sljit` (Clang `address,undefined,function`
+  and GCC `address,undefined`) and `arm64` (both, natively) run `ctest -R loader_` and `waboros_run` with
+  `ASAN_OPTIONS=handle_segv=0:detect_leaks=0` on the files of `make_files.py`: CoreMark in both modes (its
+  self-check), the committed `small` files with the collector, and every trap of `traps.wat` in both modes
+  with `--expect-trap`. Item 9: `native/tests/loader/fuzz_read.c` (`-DWABOROS_FUZZ=ON`, Clang,
+  `-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all`) runs libFuzzer over `waboros_module_load` with a fresh engine per
+  input on the seeds in `build/cloader-seeds`; the job `cloader-fuzz` of `fuzz-nightly.yml` runs it five minutes
+  on `ubuntu-latest` and `ubuntu-24.04-arm`, never blocking (a crash fails that job only and its input is kept
+  in the artifact `cloader-fuzz-<os>`).
   S0017 step 4a (Linux glibc x86-64, registered only where the handler is built): ctest `loader_guard`
   (`native/tests/loader/test_guard.c`) runs the C guard handler on hand-assembled guard code, each case in a
   forked child: a trap at a fault point; faults that are not ours ending as without us (outside every
