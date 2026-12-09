@@ -1306,6 +1306,49 @@ int waboros_mod_export(const waboros_module *m, const char *name, size_t len, ui
 	return WABOROS_E_ARG;
 }
 
+uint32_t waboros_module_flags(const waboros_module *m) { return m->flags; }
+
+size_t waboros_module_import_count(const waboros_module *m) { return m->nimports; }
+
+int waboros_module_import(const waboros_module *m, size_t i, const char **module, size_t *module_len, const char **name,
+                          size_t *name_len, uint32_t *kind, waboros_error *e) {
+	const uint8_t *p;
+	uint32_t ml;
+	memset(e, 0, sizeof *e);
+	if (i >= m->nimports) return fail(e, WABOROS_E_ARG, "no such import");
+	p = m->b + m->iat[i];
+	ml = waboros_ld32(p);
+	*module = (const char *)p + 4;
+	*module_len = ml;
+	*name_len = waboros_ld32(p + 4 + ml);
+	*name = (const char *)p + 8 + ml;
+	*kind = m->ikind[i];
+	return WABOROS_OK;
+}
+
+int waboros_module_export_func(const waboros_module *m, const char *name, waboros_functype *ft, uint8_t *types,
+                               size_t cap, waboros_error *e) {
+	uint32_t kind, f, i;
+	const Ty *t;
+	memset(e, 0, sizeof *e);
+	if (waboros_mod_export(m, name, strlen(name), &kind, &f) || kind != WABOROS_EXTERN_FUNC || f >= m->nfuncs)
+		return fail(e, WABOROS_E_ARG, "no function export of that name");
+	t = &m->ty[m->ftidx[f]];
+	ft->nparams = t->np;
+	ft->nresults = t->nr;
+	ft->types = types;
+	if (cap < (uint64_t)t->np + t->nr) return fail(e, WABOROS_E_ARG, "the function type has more values than `cap` holds");
+	for (i = 0; i < t->np + t->nr; i++) {
+		const VT *v = i < t->np ? &t->v[i] : &t->w[i - t->np];
+		int top = v->k ? 0 : waboros_top(m, v->heap);
+		if (v->k) types[i] = v->k;
+		else if (top == H_FUNC) types[i] = 0x70;
+		else if (top == H_EXTERN) types[i] = 0x6F;
+		else return fail(e, WABOROS_E_TYPE, "a value type outside the host type bytes");
+	}
+	return WABOROS_OK;
+}
+
 int waboros_export(waboros_instance *in, const char *name, size_t len, waboros_extern *x) {
 	if (waboros_mod_export(in->mod, name, len, &x->kind, &x->index)) return WABOROS_E_ARG;
 	x->inst = in;
@@ -1499,6 +1542,7 @@ int waboros_debug_get(waboros_store *s, const waboros_instance *in, waboros_debu
 	d->exit_record = addr(s->exit);
 	d->vstack = addr(s->vstack);
 	d->code = in ? addr(in->mod->code) : 0;
+	d->host_bridge = in ? in->ctx[W_HOST_BRIDGE] : 0;
 	return WABOROS_OK;
 }
 #endif

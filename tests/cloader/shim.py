@@ -87,7 +87,7 @@ class Debug(ctypes.Structure):  # waboros_debug (internal.h, tests only: S0017 C
         ),
         *(
             (n, ctypes.c_uint64)
-            for n in ("exit_record", "vstack", "entry_ret", "entry_saved", "code")
+            for n in ("exit_record", "vstack", "entry_ret", "entry_saved", "code", "host_bridge")
         ),
         ("lost", ctypes.c_int),
     ]
@@ -129,6 +129,28 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_module_load.argtypes = [vp, _U8P, ctypes.c_size_t, vp, ctypes.POINTER(_Error)]
     lib.waboros_module_dump.argtypes = [vp, ctypes.c_char_p, _SIZEP]
     lib.waboros_module_free.argtypes = [vp]
+    lib.waboros_module_flags.argtypes = [vp]
+    lib.waboros_module_flags.restype = ctypes.c_uint32
+    lib.waboros_module_import_count.argtypes = [vp]
+    lib.waboros_module_import_count.restype = ctypes.c_size_t
+    lib.waboros_module_import.argtypes = [
+        vp,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(_Error),
+    ]
+    lib.waboros_module_export_func.argtypes = [
+        vp,
+        ctypes.c_char_p,
+        ctypes.POINTER(_FuncType),
+        _U8P,
+        ctypes.c_size_t,
+        ctypes.POINTER(_Error),
+    ]
     ep, xp, u64p = ctypes.POINTER(_Error), ctypes.POINTER(Extern), ctypes.POINTER(ctypes.c_uint64)
     lib.waboros_store_new.argtypes = [vp, vp, vp, ep]
     lib.waboros_store_free.argtypes = [vp]
@@ -248,6 +270,7 @@ class Engine:
     def __init__(self, target: str | None = None) -> None:
         self.lib, self.kept, self.comp = _lib(), {}, None
         self.modules: list[int | None] = []
+        self.compiled = 0  # calls of the compile callback (a fat file the strict load refused)
         if target is not None:
             guard_handler()  # cached before a compile callback runs inside a C call (compile_mode)
             compile_ = _COMPILE(
@@ -264,6 +287,7 @@ class Engine:
         )
 
     def _compile(self, target: str, wasm: Any, n: int, out: Any, outn: Any, e: Any) -> int:
+        self.compiled += 1
         try:
             thin = compile_thin(ctypes.string_at(wasm, n), target)
         except BaseException as x:  # an exception must not cross the callback
@@ -307,6 +331,37 @@ class Engine:
             raise CError(err)
         self.modules.append(mod.value)
         return cast_int(mod.value)
+
+    def export_func(self, module: int, name: str, cap: int = 64) -> tuple[bytes, bytes]:
+        """`waboros_module_export_func`: the params and the results as type bytes, or `CError`."""
+        ft, buf, err = _FuncType(), (ctypes.c_uint8 * cap)(), _Error()
+        if self.lib.waboros_module_export_func(
+            module, name.encode(), ctypes.byref(ft), buf, cap, ctypes.byref(err)
+        ):
+            raise CError(err)
+        raw = bytes(buf[: ft.nparams + ft.nresults])
+        return raw[: ft.nparams], raw[ft.nparams :]
+
+    def import_count(self, module: int) -> int:
+        return int(self.lib.waboros_module_import_count(module))
+
+    def import_(self, module: int, i: int) -> tuple[str, str, int]:
+        """`waboros_module_import`: (module, name, kind) of import `i`, or `CError`."""
+        mp, np_, ml, nl = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_size_t()
+        kind, err = ctypes.c_uint32(), _Error()
+        if self.lib.waboros_module_import(
+            module, i, ctypes.byref(mp), ctypes.byref(ml), ctypes.byref(np_), ctypes.byref(nl),
+            ctypes.byref(kind), ctypes.byref(err),
+        ):  # fmt: skip
+            raise CError(err)
+        return (
+            ctypes.string_at(mp, ml.value).decode(),
+            ctypes.string_at(np_, nl.value).decode(),
+            kind.value,
+        )
+
+    def flags(self, module: int) -> int:
+        return int(self.lib.waboros_module_flags(module))
 
     def close(self) -> None:
         for m in getattr(self, "modules", []):

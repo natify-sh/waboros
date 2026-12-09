@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # S0017 The C reference loader
@@ -325,6 +325,13 @@ int waboros_module_load(waboros_engine *, const uint8_t *b, size_t n, waboros_mo
 void waboros_engine_free(waboros_engine *);
 void waboros_module_free(waboros_module *);
 int waboros_module_dump(const waboros_module *, char *buf, size_t *n);
+/* step 6b: the header flags (bit 0 BOUNDS_GUARD, bits 8-15 guard_log2), and the type of a function export as
+ * waboros_functype's bytes (E_ARG: no such function export or `cap` too small; E_TYPE: a GC reference) */
+uint32_t waboros_module_flags(const waboros_module *);
+int waboros_module_export_func(const waboros_module *, const char *name, waboros_functype *, uint8_t *types, size_t cap, waboros_error *);
+/* the imports in order: names point into the module, valid while it lives; kind WABOROS_EXTERN_* (E_ARG: `i` past the end) */
+size_t waboros_module_import_count(const waboros_module *);
+int waboros_module_import(const waboros_module *, size_t i, const char **module, size_t *module_len, const char **name, size_t *name_len, uint32_t *kind, waboros_error *);
 int waboros_store_new(waboros_engine *, const waboros_store_config *, waboros_store **, waboros_error *);
 void waboros_store_free(waboros_store *);  /* its instances too; the engine outlives its stores */
 typedef struct { uint32_t kind; uint32_t index; waboros_instance *inst; } waboros_extern; /* step 2's layout */
@@ -445,6 +452,7 @@ typedef struct {
   uint64_t exit_record, vstack;  /* addresses: {sp, pc, frame}; the value stack's base */
   uint64_t entry_ret, entry_saved; /* the runtime entry's return point; its saved block from sp */
   uint64_t code;                 /* the instance's module code (0 when `inst` is NULL) */
+  uint64_t host_bridge;          /* the instance's context word 8 (step 6b, D71; 0 when `inst` is NULL) */
   int lost;
 } waboros_debug;
 int waboros_debug_get(waboros_store *, const waboros_instance *inst, waboros_debug *);
@@ -452,7 +460,7 @@ int waboros_debug_get(waboros_store *, const waboros_instance *inst, waboros_deb
 * **Test introspection** (C1): `waboros_debug_get` is declared in `internal.h`, not in
   `waboros.h`: not API, but exported from `waboros_loader_shared` for the shim's runtime tests
   (the exit record of A9, the heap's numbers, the ROOTS batches, the heap base for a corrupted
-  word, `lost`).
+  word, `lost`, the instance's `HOST_BRIDGE` for D71's test).
 * **Return values** (C2): `waboros_exception_payload` copies the `npayload` slots of the exception
   of the last failing entry and returns `WABOROS_OK`; with no exception kept, or `n < npayload`, it
   returns `WABOROS_E_ARG`. `waboros_rooted` gives 0 and `waboros_ref_kind` −1 for an unknown or
@@ -1107,12 +1115,17 @@ instance's roots registered (B6).
     * load `FILE.wbo`;
     * with `--collector F.wbo`, `waboros_engine_set_collector`;
     * a store, then instantiation with `--wiring`'s imports (no other imports);
-    * a call of the function export `EXPORT`. Each argument is parsed as the parameter's type
-      (decimal i32/i64, and f32/f64 as C `strtod` reads them; v128 and references are refused as
-      usage). Each result is printed on its own line as `<type> <value>`, with the same types.
+    * a call of the function export `EXPORT`. Each argument is parsed as the parameter's type, all of
+      it, with no leading space and in range (decimal i32: -2^31..2^32-1, i64: -2^63..2^64-1, so the
+      unsigned spelling is accepted; f32 as `strtof`, f64 as `strtod`; v128 and references are refused
+      as usage), and all of them before anything is instantiated (6b review, 2026-12-09). Each result is printed on its own line as `<type> <value>`, with the same types.
     * Exit codes: 0 for success; 1 for a trap or a refused file (the status and the text on
-      stderr); 2 for usage, an unreadable file or an internal error.
-    * `--expect-trap N`: exit 0 only if the call trapped with code N, 1 otherwise.
+      stderr); 2 for usage (a wrong number of arguments or a bad one; a module with imports without
+      `--wiring`, or an import `--wiring` does not supply), an unreadable file or an internal error
+      (6b review, 2026-12-09).
+    * `--expect-trap N` (N is 1..18, else exit 2): exit 0 only if the call trapped with code N, 1
+      otherwise; a trap in instantiation (a start function) is not the call's trap, so 1; an internal
+      or resource error stays 2.
     * `--guard` (maintainer, 2026-12-08): the file must have `BOUNDS_GUARD` and be accepted,
       else exit 2, so a guard run cannot quietly become an explicit one.
   * **`traps.wat`** (A2): one function export per trap code a module raises by itself: `unreachable`,
@@ -1974,3 +1987,30 @@ When approved and implemented:
 * 2026-12-08: CI `arm64-bti` runs the C loader under QEMU on 16 files whose control flow crosses the loader's
   code (calls, tables, links, GC services, exceptions), not on all of `step5.txt`: the whole list took over 4
   hours there. Every claimed file still runs natively in job `arm64`.
+* 2026-12-09: step 6b, the `waboros_run` part (A1-A3): the run mode (`--wiring`, `--collector`, `--expect-trap`,
+  `--guard`; exit 0/1/2), `tests/cloader/traps.wat` (12 exports, one per trap code the module raises by itself),
+  `tests/cloader/make_files.py`, `tests/cloader/test_waboros_run.py` (item 5 on the host's architecture),
+  and `tools/run_coremark_jit.py` taking a `.wbo` (item 7). `waboros_run` reads the export's type, the
+  flags and the imports (`--wiring` matches by module, name and kind) through `waboros_module_export_func`,
+  `waboros_module_flags`, `waboros_module_import_count` and `waboros_module_import` (maintainer, 2026-12-09: an API
+  query, not the dump text; run mode no longer calls `waboros_module_dump`). An i32 result prints signed. 6b review, 2026-12-09: run mode is POSIX only until step 8 (on Windows it prints
+  "run mode: not on this OS yet (S0017 step 8)" and exits 2: the runtime is not built there, and the
+  clock has no per-OS branch); strict argument parsing and the exit-code rules of A1 above; `MixedEngine` counts
+  its loads per compiler and a test asserts both compilers were used and the shim's compile callback never ran.
+  CoreMark through `waboros_run` passes its self-check
+  in both modes (x86-64); the alternated timings are in BENCHMARKS.md ("CoreMark through `waboros_run`").
+  Mixed stores (A4) and D71's test (A5) are another part of the step.
+* 2026-12-09: step 6b, its mixed-store and D71 part (A4, A5); `waboros_run`, the files and CoreMark are
+  another part of 6b. `waboros_debug` gains `host_bridge`, the instance's context word 8 (C1; tests
+  only, no ABI or format change). `cloader-mixed-<arch>` (`tests/cloader/engine.py`, `MixedEngine`;
+  Linux glibc) holds one C engine (its compiler `jit-<arch>`'s) and one store; the modules the front
+  end accepts are compiled alternately by `jit-<arch>` and `jit-sljit-<arch>`, `spectest` always by
+  `jit-<arch>` and not counted. `test_runtime.py`'s D71 test: an E1 thin file (another version token)
+  beside the original, `HOST_BRIDGE` distinct (a second instance of the original shares the
+  first's), funcref-table calls across the two copies both ways, each callee reaching its own host
+  import. Results (2026-12-09, `WABOROS_JIT_WALK_CHECK=1`, S5): `cloader-mixed-x86_64` pass 64 229,
+  fail 0, skip 1 233 in guard, explicit and auto; `spec_diff` against `WABOROS_JIT_ARTIFACT=1
+  --engine jit-x86_64` empty both ways in guard and explicit; `cloader-mixed-aarch64` under `$Q`
+  (explicit) the same numbers, `spec_diff` against `jit-aarch64` through files under `$Q` empty both
+  ways; `test_runtime.py` 60 passed on x86-64 (58 when the step landed, then the query and mixed-engine tests) and under `$Q` (the D71 WAT needs `tests/wat_cache`
+  there, as every WAT of the file). No loader bug found. Size: C +3, Python +90/−5.

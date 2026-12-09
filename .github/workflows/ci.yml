@@ -395,6 +395,35 @@ jobs:
           done; done
         env:
           WABOROS_JIT_WALK_CHECK: "1"
+      # S0017 step 6b (item 7: after the parity step above, whose py-*.json it reuses): CoreMark through waboros_run
+      # on the files of make_files.py (the self-check, then alternated with the Python loader on the same file),
+      # the mixed engine on every claimed file with parity both ways, and the D71 and query tests running, not skipping
+      - run: |
+          set -o pipefail
+          uv run python -m tests.cloader.make_files build/files
+          for b in guard explicit; do
+            build/native/waboros_run build/files/core.jit-x86_64-$b.wbo setup --wiring > c-$b.txt
+            uv run python tools/run_coremark_jit.py --check c-$b.txt
+          done
+          for b in guard explicit; do for i in 1 2 3; do
+            echo "== waboros_run $b run $i"
+            build/native/waboros_run build/files/core.jit-x86_64-$b.wbo setup --wiring | grep -E "Iterations/Sec|Correct"
+            echo "== run_coremark_jit.py $b run $i"
+            uv run python tools/run_coremark_jit.py build/files/core.jit-x86_64-$b.wbo | grep -E "Iterations/Sec|Correct"
+          done; done
+          for b in guard explicit auto; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-mixed-x86_64 $(cat tests/cloader/step5.txt)
+          done
+          for b in guard explicit; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-mixed-x86_64 --json c-mixed-$b.json $(cat tests/cloader/step5.txt)
+            uv run python tools/spec_diff.py py-$b-jit-x86_64.json c-mixed-$b.json
+            uv run python tools/spec_diff.py c-mixed-$b.json py-$b-jit-x86_64.json
+          done
+          uv run pytest -q -rs tests/cloader/test_runtime.py -k "d71 or module_query or mixed_engine" | tee /tmp/d71.txt
+          grep -q "^3 passed" /tmp/d71.txt && ! grep -qi "skipped" /tmp/d71.txt || { echo "the 6b tests did not all run" >&2; exit 1; }
+        env:
+          WABOROS_JIT_WALK_CHECK: "1"
+          WABOROS_JIT_REQUIRE: "1"
       - run: uv run python -m tests.spec.run --engine jit-x86_64 --in-process --json spec-jit-x86_64.json
       # in-process, the walk check and poison, both bounds modes; parity both ways on the reports
       - run: |
@@ -571,6 +600,35 @@ jobs:
           done; done
         env:
           WABOROS_JIT_WALK_CHECK: "1"
+      # S0017 step 6b (item 7: after the parity step above, whose py-*.json it reuses): CoreMark through waboros_run
+      # on the files of make_files.py (the self-check, then alternated with the Python loader on the same file),
+      # the mixed engine on every claimed file with parity both ways, and the D71 and query tests running, not skipping
+      - run: |
+          set -o pipefail
+          uv run python -m tests.cloader.make_files build/files
+          for b in guard explicit; do
+            build/native/waboros_run build/files/core.jit-aarch64-$b.wbo setup --wiring > c-$b.txt
+            uv run python tools/run_coremark_jit.py --check c-$b.txt
+          done
+          for b in guard explicit; do for i in 1 2 3; do
+            echo "== waboros_run $b run $i"
+            build/native/waboros_run build/files/core.jit-aarch64-$b.wbo setup --wiring | grep -E "Iterations/Sec|Correct"
+            echo "== run_coremark_jit.py $b run $i"
+            uv run python tools/run_coremark_jit.py build/files/core.jit-aarch64-$b.wbo | grep -E "Iterations/Sec|Correct"
+          done; done
+          for b in guard explicit auto; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-mixed-aarch64 $(cat tests/cloader/step5.txt)
+          done
+          for b in guard explicit; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-mixed-aarch64 --json c-mixed-$b.json $(cat tests/cloader/step5.txt)
+            uv run python tools/spec_diff.py py-$b-jit-aarch64.json c-mixed-$b.json
+            uv run python tools/spec_diff.py c-mixed-$b.json py-$b-jit-aarch64.json
+          done
+          uv run pytest -q -rs tests/cloader/test_runtime.py -k "d71 or module_query or mixed_engine" | tee /tmp/d71.txt
+          grep -q "^3 passed" /tmp/d71.txt && ! grep -qi "skipped" /tmp/d71.txt || { echo "the 6b tests did not all run" >&2; exit 1; }
+        env:
+          WABOROS_JIT_WALK_CHECK: "1"
+          WABOROS_JIT_REQUIRE: "1"
       - run: uv run python -m tests.spec.run --engine jit-aarch64 --json spec-jit-aarch64.json
       - run: uv run python -m tests.spec.run --engine auto
       # S0014 test plan: the same through artifact files, natively (written thin, loaded)

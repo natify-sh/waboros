@@ -100,6 +100,20 @@ typedef struct {
 	uint32_t nparams, nresults;
 	const uint8_t *types;
 } waboros_functype;
+/* The loaded module's header flags (S0017 step 6b; a recompiled fat file's are the compiled file's): bit 0 is BOUNDS_GUARD, bits 8-15 guard_log2. */
+enum { WABOROS_MODULE_BOUNDS_GUARD = 1 };
+uint32_t waboros_module_flags(const waboros_module *);
+/* The type of the function export `name` (NUL-terminated; a function, imported or defined): `ft` gets the counts and
+ * `ft->types = types`, which receives the params then the results as the bytes above (a v128 is 0x7B,
+ * 0x70 funcref, 0x6F externref). WABOROS_E_ARG: no function export of that name, or `cap` < nparams +
+ * nresults (the counts are set); WABOROS_E_TYPE: a type that has no such byte (a GC reference). */
+int waboros_module_export_func(const waboros_module *, const char *name, waboros_functype *ft, uint8_t *types,
+                               size_t cap, waboros_error *e);
+/* The module's imports in order: their number, and import `i`'s module name, name (not NUL-ended, pointing into
+ * the module, valid while it lives) and kind (WABOROS_EXTERN_*). WABOROS_E_ARG: `i` out of range. */
+size_t waboros_module_import_count(const waboros_module *);
+int waboros_module_import(const waboros_module *, size_t i, const char **module, size_t *module_len, const char **name,
+                          size_t *name_len, uint32_t *kind, waboros_error *e);
 /* a host-made extern: `inst` NULL, `index` the store's host function number (A4) */
 int waboros_host_func(waboros_store *, waboros_host_fn, void *env, const waboros_functype *, waboros_extern *,
                       waboros_error *);

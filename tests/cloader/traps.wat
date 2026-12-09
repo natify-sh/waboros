@@ -1,0 +1,22 @@
+;; One function export per trap code a module raises by itself (S0017 A2). No imports, no start.
+;; The expected codes are the Python loader's, written by make_files.py beside the file.
+(module
+  (type $i (func (result i32)))
+  (type $l (func (result i64)))
+  (memory 1)
+  (table 4 funcref)
+  (func $one (type $i) (i32.const 1))
+  (elem (i32.const 1) $one)
+  (func (export "unreachable") unreachable)
+  (func (export "div_zero") (result i32) (i32.div_u (i32.const 1) (i32.const 0)))
+  (func (export "int_overflow") (result i32) (i32.div_s (i32.const 0x80000000) (i32.const -1)))
+  (func (export "bad_conversion") (result i32) (i32.trunc_f64_s (f64.const nan)))
+  (func (export "mem_load") (result i32) (i32.load (i32.const 65536)))
+  (func (export "mem_store") (i32.store (i32.const 65533) (i32.const 1)))
+  (func (export "table_oob") (result i32) (call_indirect (type $i) (i32.const 4)))
+  (func (export "table_get") (result funcref) (table.get (i32.const 9)))
+  (func (export "call_null") (result i32) (call_indirect (type $i) (i32.const 0)))
+  (func (export "bad_signature") (result i64) (call_indirect (type $l) (i32.const 1)))
+  (func (export "null_ref") (result (ref func)) (ref.as_non_null (ref.null func)))
+  (func $rec (param i32) (result i32) (i32.add (call $rec (i32.add (local.get 0) (i32.const 1))) (i32.const 1)))
+  (func (export "stack_overflow") (result i32) (call $rec (i32.const 0))))

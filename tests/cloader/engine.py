@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from tests.cloader import shim
+from tests.spec import fetch
 from tests.spec.engine import (
     ExternRef,
     FuncRef,
@@ -41,6 +42,7 @@ from waboros.frontend.types import ANY, EXTERN, FUNC, isref, nn, top
 from waboros.runtime import link
 from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
+from waboros.targets.jit.common import guard
 
 V128 = 0x7B
 M32, M64 = (1 << 32) - 1, (1 << 64) - 1
@@ -134,12 +136,15 @@ class CloaderEngine:
         self.store = shim.Store(self.eng)
 
     def load(self, wasm: bytes) -> Module:
+        return self._load(wasm, self.target, self.py)
+
+    def _load(self, wasm: bytes, target: str, py: TargetEngine) -> Module:
         with shim.compile_mode():
-            m = self.py.load(wasm)
+            m = py.load(wasm)
         if isinstance(m, Unsupported):
             return m
         c = cast(Any, m).compiled
-        fat = A.write(c, target=self.target, wasm=wasm)
+        fat = A.write(c, target=target, wasm=wasm)
         try:
             return _Module(cast(Any, m).mod, self.eng.load_module(fat))
         except shim.CError as e:
@@ -197,6 +202,34 @@ class CloaderEngine:
         )
 
 
+class MixedEngine(CloaderEngine):
+    """`cloader-mixed-<arch>` (S0017 A4): one engine and one store whose modules are compiled
+    alternately by `jit-<arch>` and `jit-sljit-<arch>`, in the order the front end accepts them (a
+    `module`, a `module_definition`, the module of an `assert_unlinkable` or
+    `assert_uninstantiable`; an invalid or malformed one is not counted). `spectest` is always
+    `jit-<arch>`'s and is not counted. The C engine's compiler (fat files, the collector) is
+    `jit-<arch>`'s. Two compiler strings, two trampoline copies: cross-compiler calls take S0015's
+    C path, same-compiler calls D71's switch."""
+
+    def __init__(self, arch: str) -> None:
+        super().__init__(f"jit-{arch}")
+        self.sljit = f"jit-sljit-{arch}"
+        self.py_sljit = TargetEngine(self.sljit)
+        self.n = 0  # the modules loaded so far, spectest aside
+        self.loaded = {self.target: 0, self.sljit: 0, "spectest": 0}  # per compiler
+        self.spectest = (fetch.CACHE_DIR / "spectest.wasm").read_bytes()
+
+    def load(self, wasm: bytes) -> Module:
+        if wasm == self.spectest:
+            self.loaded["spectest"] += 1
+            return self._load(wasm, self.target, self.py)
+        tp = (self.target, self.py) if self.n % 2 == 0 else (self.sljit, self.py_sljit)
+        m = self._load(wasm, *tp)  # a LoadError (invalid, malformed) leaves the count
+        self.n += 1
+        self.loaded[tp[0]] += 1
+        return m
+
+
 def engines() -> dict[str, Callable[[], SpecEngine]]:
     """`cloader-<target>` for each JIT target of this host the shim can run (the library built)."""
     if shim.LIB is None:
@@ -208,4 +241,8 @@ def engines() -> dict[str, Callable[[], SpecEngine]]:
     def make(t: str) -> Callable[[], SpecEngine]:
         return lambda: cast(SpecEngine, CloaderEngine(t))
 
-    return {f"cloader-{t}": make(t) for t in names}
+    out = {f"cloader-{t}": make(t) for t in names}
+    if len(names) == 2 and guard.host_row() == "linux-glibc":  # S0017 A4: Linux glibc only
+        arch = shim.ARCH
+        out[f"cloader-mixed-{arch}"] = lambda: cast(SpecEngine, MixedEngine(arch))
+    return out

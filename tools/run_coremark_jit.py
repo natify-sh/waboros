@@ -1,9 +1,11 @@
 # pyright: reportUnknownVariableType=false, reportUnknownMemberType=false
 """Run CoreMark (wasm) on a JIT target:
-python tools/run_coremark_jit.py core.wasm [--target jit-aarch64] (default jit-x86_64)
+python tools/run_coremark_jit.py core.wasm|core.wbo [--target jit-aarch64] (default: the host's JIT)
+A `.wbo` file is loaded with `artifact.load` for `--target` (S0017 item 7).
 `--target jit-sljit-<arch>` needs native/'s library (S0016)."""
 
 import ctypes
+import platform
 import sys
 import time
 from collections.abc import Sequence
@@ -21,6 +23,7 @@ from waboros.runtime import link  # noqa: E402
 from waboros.runtime.store import StoreState  # noqa: E402
 from waboros.targets import base  # noqa: E402
 from waboros.targets.base import HostFunc, Raw  # noqa: E402
+from waboros.targets.jit.common import artifact  # noqa: E402
 
 GOOD_CRCS = {
     "seedcrc": "0xe9f5",
@@ -49,7 +52,8 @@ def main() -> None:
     if sys.argv[1] == "--check":  # CI: run_coremark_jit.py --check coremark.txt
         with open(sys.argv[2]) as f:
             sys.exit(0 if valid(f.read()) else 1)
-    name = sys.argv[sys.argv.index("--target") + 1] if "--target" in sys.argv else "jit-x86_64"
+    host = "jit-aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "jit-x86_64"
+    name = sys.argv[sys.argv.index("--target") + 1] if "--target" in sys.argv else host
     with open(sys.argv[1], "rb") as f:
         wasm = f.read()
     t0 = time.perf_counter()
@@ -65,10 +69,14 @@ def main() -> None:
         return []
 
     t = time.perf_counter()
-    mod = parse(wasm)
-    validate(mod)
     tg = base.TARGETS[name]()
-    c = tg.compile(mod)
+    if sys.argv[1].endswith(".wbo"):
+        c = artifact.load(wasm, target=name)
+        mod = c.module
+    else:
+        mod = parse(wasm)
+        validate(mod)
+        c = tg.compile(mod)
     print(f"[waboros {name}] compile {(time.perf_counter() - t) * 1000:.1f} ms")
     wiring: dict[str, HostFunc] = {"millis": millis, "print": pr}
     ext = link.resolve(mod, {"wiring": wiring})

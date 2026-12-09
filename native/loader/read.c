@@ -71,6 +71,7 @@ typedef struct Ld {
 	uint32_t *ftidx, *tagty;
 	VT *ttype, *gtype;
 	uint8_t *taddr, *maddr, *ikind;
+	uint64_t *iat; /* per import: the file offset of its module name */
 	int64_t gmax; /* -1: every global */
 	int heap, subtype;
 	uint32_t nrtts, nthrown;
@@ -992,6 +993,7 @@ static void payloads(Ld *L) {
 	L->gtype = (VT *)pool_n(L, (uint64_t)ni + L->size[S_GLOBALS] / 6 + 1, sizeof(VT));
 	L->tagty = (uint32_t *)pool_n(L, (uint64_t)ni + L->size[S_TAGS] / 4 + 1, sizeof(uint32_t));
 	L->ikind = (uint8_t *)pool_n(L, (uint64_t)ni + 1, 1);
+	L->iat = (uint64_t *)pool_n(L, (uint64_t)ni + 1, sizeof(uint64_t));
 	L->tlim = (Lim *)pool_n(L, (uint64_t)ni + L->size[S_TABLES] / 26 + 1, sizeof(Lim));
 	L->mlim = (Lim *)pool_n(L, (uint64_t)ni + L->size[S_MEMORIES] / 20 + 1, sizeof(Lim));
 	L->tinit_at = (uint64_t *)pool_n(L, (uint64_t)ni + L->size[S_TABLES] / 26 + 1, sizeof(uint64_t));
@@ -1001,6 +1003,7 @@ static void payloads(Ld *L) {
 	for (i = 0; i < ni; i++) {
 		const uint8_t *m, *nm;
 		uint32_t ml, nl, kind;
+		L->iat[i] = L->off[S_IMPORTS] + r.p;
 		rd_text(&r, &m, &ml);
 		rd_text(&r, &nm, &nl);
 		kind = rd_u8(&r);
@@ -1482,6 +1485,7 @@ static void pass(Ld *L, waboros_module **out, int *fat, Frozen *fz) {
 	m->ftidx = L->ftidx;
 	m->tagty = L->tagty;
 	m->ikind = L->ikind;
+	m->iat = L->iat;
 	m->ttype = L->ttype;
 	m->gtype = L->gtype;
 	m->tlim = L->tlim;

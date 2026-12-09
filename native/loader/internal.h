@@ -106,6 +106,7 @@ struct waboros_module {
 	uint32_t nty, nfuncs, nfimp, ntables, ntimp, nmems, nmimp, nglobals, ngimp, ntags;
 	uint32_t *ftidx, *tagty; /* imports first */
 	uint8_t *ikind;          /* per import: WABOROS_EXTERN_* */
+	uint64_t *iat;           /* per import: the file offset of its module name (u32 length, bytes, then the same for the name) */
 	VT *ttype, *gtype;
 	Lim *tlim, *mlim;
 	uint64_t *tinit_at, *ginit_at; /* 0: none */
@@ -291,6 +292,7 @@ typedef struct {
 	uint64_t exit_record, vstack;                   /* addresses: {sp, pc, frame}; the value stack's base */
 	uint64_t entry_ret, entry_saved;                /* the runtime entry's return point; its saved block from sp */
 	uint64_t code;                                  /* the instance's module code (0 when `inst` is NULL) */
+	uint64_t host_bridge; /* the instance's context word 8, HOST_BRIDGE: its compiler string's copy (D71; 0 when `inst` is NULL) */
 	int lost;
 } waboros_debug;
 int waboros_debug_get(waboros_store *, const waboros_instance *inst, waboros_debug *);

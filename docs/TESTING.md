@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # Testing
@@ -163,6 +163,21 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   files). CI: `arm64` runs item 3 natively in all three modes, plus item 4 in full; that run is the
   evidence that turned `WABOROS_GUARD` on by default there (run 48118746342, S0017 A8). In a build without the handler, the engines compile explicit code in
   `auto` mode (`shim.compile_mode`); `WABOROS_JIT_BOUNDS=guard` is refused at step 5.
+  S0017 step 6b, `waboros_run` (item 5 on the host, item 7): `uv run python -m tests.cloader.make_files OUT`
+  writes `core`, `traps` (+ `.expect`), `small` and `collector` files in both bounds modes
+  (`<name>.<target>-<bounds>.wbo`; `traps.wat` has one export per trap code); `test_waboros_run.py` runs them
+  through `build/native/waboros_run` (skipped when it is not built, a failure under `WABOROS_JIT_REQUIRE=1`):
+  the committed `small` files with the collector, `small` and the trap codes against the Python loader on the
+  same files, `--guard` on an explicit file exits 2. CoreMark: `waboros_run core.<t>-<b>.wbo setup --wiring >
+  c.txt && tools/run_coremark_jit.py --check c.txt`; `run_coremark_jit.py` also takes the `.wbo`.
+  S0017 step 6b (Linux glibc): the engine `cloader-mixed-<arch>` (`engine.MixedEngine`) holds one C engine
+  and one store whose modules are compiled alternately by `jit-<arch>` and `jit-sljit-<arch>`, in the order
+  the front end accepts them (`spectest` is always `jit-<arch>`'s); two compiler strings give two trampoline
+  copies, so cross-compiler calls take the C path and same-compiler calls D71's switch. It runs `step5.txt`
+  in the three modes with the walk check, no expected-failures file, and `spec_diff` against the Python
+  loader through files empty both ways. `test_runtime.py`'s D71 test loads a thin file re-labelled with
+  another compiler version (E1) beside the original: the instances' `HOST_BRIDGE` (context word 8, read
+  with `waboros_debug`'s `host_bridge`) differ, and calls through a funcref table cross both ways.
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
   `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.

@@ -2565,3 +2565,21 @@ process after one warm-up (scratch `ctime.py`), 10 rounds, order swapped each ro
 Within S0011's compile-time bound of +5 %. Explicit mode pays a few Python calls more per access
 (`lower.bounds` through the `ll_*` methods instead of one inline method); guard mode checks
 little.
+
+## CoreMark through `waboros_run` (S0017 step 6b, 2026-12-09)
+
+The C loader's program against the Python loader on the same file. Conditions: Intel Xeon @ 2.10 GHz, 4 vCPU,
+Python 3.13.18, Linux x86-64 (glibc), no `taskset`, other work in the same tree possible. Files from
+`uv run python -m tests.cloader.make_files build/files` (`core.jit-x86_64-<bounds>.wbo`, thin, compiled by
+`jit-x86_64`); C: `build/native/waboros_run build/files/core.jit-x86_64-$b.wbo setup --wiring`; Python:
+`uv run python tools/run_coremark_jit.py build/files/core.jit-x86_64-$b.wbo` (`artifact.load`). The two alternated
+three times per mode, every run's output valid (`run_coremark_jit.py --check` for the first of each mode);
+it/s:
+
+| mode | `waboros_run` (3 runs) | `run_coremark_jit.py` (3 runs) |
+|---|---|---|
+| guard | 17 576, 16 953, 17 017 | 17 037, 17 044, 18 736 |
+| explicit | 14 068, 13 925, 13 690 | 13 499, 13 399, 13 901 |
+
+The same code runs in both, so the difference is run-to-run noise (single runs vary by several percent):
+the C loader's entry and the Python one cost the same.

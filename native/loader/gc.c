@@ -1207,6 +1207,7 @@ int waboros_debug_get(waboros_store *s, const waboros_instance *in, waboros_debu
 	d->entry_ret = rt ? rt->entry_ret : 0;
 	d->entry_saved = rt ? rt->entry_saved : 0;
 	d->code = in ? (uint64_t)(uintptr_t)in->mod->code : 0;
+	d->host_bridge = in ? in->ctx[W_HOST_BRIDGE] : 0;
 	d->lost = s->gc_lost;
 	return WABOROS_OK;
 }

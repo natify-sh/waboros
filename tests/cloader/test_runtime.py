@@ -2,11 +2,12 @@
 """S0017 "Runtime tests": the scenarios of tests/jit through the C loader, with the Python tests'
 expectations (step 3b; the GC ones and the exit-record test, A9, from step 5b, adapted as C8). The
 `test_abi.py` ones were hand-assembled there; here they are WAT modules with host imports (C host
-functions through `dispatch`, D75). D71's distinctness waits for step 6b (A9). The native-stack cap
+functions through `dispatch`, D75). D71's distinctness since step 6b (A5). The native-stack cap
 on a small thread and the interrupt from another thread are in `test_store.py`. Explicit bounds;
 the host's target (`shim.HOST`: x86-64, and aarch64 from step 6a)."""
 
 import ctypes
+import hashlib
 import random
 import threading
 from collections.abc import Callable, Sequence
@@ -395,6 +396,126 @@ def test_funcref_out_and_back_in(st: shim.Store) -> None:
     assert f and i("get") == [f] and i("run", f, 7) == [49]
     assert _code(lambda: i("run", 0, 7)) == TrapCode.INDIRECT_CALL_TO_NULL
     assert _code(lambda: i("run", f + 8, 7)) == shim.E_TYPE  # not a record of this store
+
+
+# ---------------------------------------------------------------- D71: a copy per compiler string
+D71 = """(module
+  (import "h" "id" (func $id (result i32)))
+  (type $ii (func (param i32) (result i32)))
+  (table $t 1 funcref)
+  (elem declare func $f)
+  (func $f (type $ii) (i32.add (i32.mul (call $id) (i32.const 1000)) (local.get 0)))
+  (func (export "get") (result funcref) (ref.func $f))
+  (func (export "run") (param funcref i32) (result i32)
+    (table.set $t (i32.const 0) (local.get 0))
+    (call_indirect $t (type $ii) (local.get 1) (i32.const 0))))"""
+
+
+def test_d71_a_relabelled_file_has_its_own_copy(st: shim.Store) -> None:
+    """The boundary row (S0017 A5): a thin file re-labelled with another compiler version (E1, the
+    token mutation of `cases.py`) loads beside the original in one engine with its own copy: the
+    instances' HOST_BRIDGE (context word 8, `waboros_debug.host_bridge`) differ, a second instance
+    of the original shares the first's; calls through a funcref table cross the two copies both
+    ways, each callee reaching its own host import through its own bridge."""
+    w = wat2wasm(D71)
+    m = parse(w)
+    validate(m)
+    c: Any = base.TARGETS[shim.HOST]().compile(m)
+    sha = hashlib.sha256(w).digest()
+    orig = A.write(c, target=shim.HOST, module_sha256=sha)
+    tok = A.compiler_string(shim.HOST).split(" ")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(A, "compiler_string", lambda _t: " ".join([tok[0], tok[1] + "e1", *tok[2:]]))
+        relabelled = A.write(c, target=shim.HOST, module_sha256=sha)
+    assert relabelled != orig
+
+    def inst(f: bytes, k: int) -> int:
+        h = st.host_func(lambda _a: [k], b"", I32)
+        return st.instantiate(st.engine.load_module(f), [h])
+
+    a, b, a2 = inst(orig, 1), inst(relabelled, 2), inst(orig, 3)
+    ba, bb, ba2 = (st.debug(i).host_bridge for i in (a, b, a2))
+    assert ba and bb and ba != bb and ba2 == ba
+
+    def x(i: int, name: str) -> shim.Extern:
+        e = st.export(i, name)
+        assert e is not None
+        return e
+
+    (fa,), (fb,) = (st.call(x(i, "get"), [], 1) for i in (a, b))
+    pairs = ((a, fb), (b, fa), (a, fa), (b, fb), (a2, fb))  # across the copies, then within one
+    got = [st.call(x(i, "run"), [f, 7], 2)[0] for i, f in pairs]
+    assert got == [2007, 1007, 1007, 2007, 2007]
+
+
+QUERY = """(module
+  (import "h" "f" (func $f (param f32 i64) (result i32)))
+  (import "h" "m" (memory 1))
+  (import "k" "g" (global i32))
+  (export "memory" (memory 0))
+  (export "imp" (func $f))
+  (func (export "multi") (param i32 f64) (result i64 f32 i32)
+    (i64.const 0) (f32.const 0) (i32.const 0))
+  (func (export "refs") (param externref) (result funcref) (ref.null func)))"""
+
+
+def test_module_query_export_type_and_flags(st: shim.Store) -> None:
+    """`waboros_module_export_func` and `waboros_module_flags` (step 6b, what `waboros_run` uses):
+    the imports (count, order, names, kinds, an index past the end), a multi-value type, an
+    imported function re-exported, reference types, and the errors (unknown name, a memory, a
+    buffer too small); the BOUNDS_GUARD flag of the committed thin guard and explicit files."""
+    w = wat2wasm(QUERY)
+    m = parse(w)
+    validate(m)
+    c: Any = base.TARGETS[shim.HOST]().compile(m)
+    e = st.engine
+    mod = e.load_module(A.write(c, target=shim.HOST, module_sha256=hashlib.sha256(w).digest()))
+    assert e.export_func(mod, "multi") == (b"\x7f\x7c", b"\x7e\x7d\x7f")
+    assert e.export_func(mod, "imp") == (b"\x7d\x7e", b"\x7f")
+    assert e.export_func(mod, "refs") == (b"\x6f", b"\x70")
+    for name in ("nope", "memory"):
+        with pytest.raises(shim.CError) as x:
+            e.export_func(mod, name)
+        assert x.value.code == shim.E_ARG
+    with pytest.raises(shim.CError) as x:
+        e.export_func(mod, "multi", cap=4)  # 2 + 3 values
+    assert x.value.code == shim.E_ARG
+    assert e.import_count(mod) == 3
+    assert [e.import_(mod, i) for i in range(3)] == [("h", "f", 0), ("h", "m", 2), ("k", "g", 3)]
+    with pytest.raises(shim.CError) as x:
+        e.import_(mod, 3)
+    assert x.value.code == shim.E_ARG
+    assert e.flags(mod) == c.flags  # this process's bounds mode
+    data = shim.ROOT / "tests" / "artifact" / "data"
+    for bounds, want in (("explicit", 0), ("guard", 1)):
+        if bounds == "guard" and not shim.guard_handler():
+            continue
+        f = (data / f"v1-d75-host-{shim.ARCH}-{bounds}-thin.wbo").read_bytes()
+        assert e.flags(e.load_module(f)) & 1 == want
+
+
+def test_the_mixed_engine_uses_both_compilers_and_never_the_callback() -> None:
+    """S0017 A4 (6b review): a fat file the strict load refused would be recompiled by the engine's
+    own `jit-<arch>` compiler and the mix would silently be one compiler. Four modules and the
+    spectest module go through `cloader-mixed-<arch>`: two per compiler, spectest counted apart,
+    and the compile callback is never called."""
+    from tests.cloader import engine
+    from tests.spec import fetch
+
+    need(shim.LIB, "build/native's loader library (S0017)")
+    make = engine.engines().get(f"cloader-mixed-{shim.ARCH}")
+    if make is None or not (fetch.CACHE_DIR / "spectest.wasm").is_file():
+        pytest.skip("no mixed engine on this row, or the spec suite is not fetched")
+    e: Any = make()
+    try:
+        for _ in range(4):
+            e.load(wat2wasm(QUERY))
+        e.load(e.spectest)
+        assert e.eng.compiled == 0
+        assert e.loaded == {f"jit-{shim.ARCH}": 2, f"jit-sljit-{shim.ARCH}": 2, "spectest": 1}
+    finally:
+        e.store.close()
+        e.eng.close()
 
 
 # ---------------------------------------------------------------- threads
