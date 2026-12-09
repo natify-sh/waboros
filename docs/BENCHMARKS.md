@@ -2583,3 +2583,13 @@ it/s:
 
 The same code runs in both, so the difference is run-to-run noise (single runs vary by several percent):
 the C loader's entry and the Python one cost the same.
+
+Linux glibc aarch64, CI job `arm64` (`ubuntu-24.04-arm`, run 48323699839, 2026-12-09), the same commands
+with `jit-aarch64`, alternated three times per mode; it/s:
+
+| mode | `waboros_run` (3 runs) | `run_coremark_jit.py` (3 runs) |
+|---|---|---|
+| guard | 19 543, 19 544, 19 548 | 19 519, 19 548, 19 549 |
+| explicit | 17 302, 17 271, 17 285 | 17 305, 17 279, 17 262 |
+
+The same conclusion: the two loaders run the same code at the same speed (within 0.2 %).
