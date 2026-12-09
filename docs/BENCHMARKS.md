@@ -2,7 +2,7 @@
 title: Benchmarks
 kind: log
 status: current
-updated: 2026-12-01
+updated: 2026-12-09
 ---
 
 # Benchmarks
@@ -2593,3 +2593,55 @@ with `jit-aarch64`, alternated three times per mode; it/s:
 | explicit | 17 302, 17 271, 17 285 | 17 305, 17 279, 17 262 |
 
 The same conclusion: the two loaders run the same code at the same speed (within 0.2 %).
+
+
+## CoreMark on `pyc` across Python hosts, CPython 3.15 JIT (2026-12-09)
+
+The same translation of CoreMark run by four Python hosts; the point is CPython 3.15's experimental JIT
+on against off in the same build. Conditions: Intel Xeon @ 2.30 GHz, 4 vCPU (`nproc` 4), Linux 6.18
+x86-64 (glibc), no `taskset`, branch `gc`. Hosts (`sys.version`):
+
+* CPython 3.13.18 (the project's uv venv, `[Clang 23.1.3]`);
+* CPython 3.15.0b4 from uv (python-build-standalone, `(main, Jul 18 2026, 17:04:20) [Clang 22.1.3]`, the
+  newest 3.15 uv 0.11.32 installs), run twice: `PYTHON_JIT=0` (`sys._jit.is_available()` True,
+  `is_enabled()` False) and `PYTHON_JIT=1` (True, True). The JIT is compiled in but off by default, so
+  the two rows are the same binary;
+* PyPy 7.3.23 (3.11.15) from uv.
+
+Command, per host: `PYTHONPATH=src:. <python> tools/run_coremark_pyc.py poc/in/core.wasm` (the generated
+code runs in a module's `__dict__`, so the PyPy rows are not the plain-dict case of "`pyc` on PyPy: the
+module namespace"). Every run's output valid (`run_coremark_jit.py --check`). The translation is timed
+in a separate cold process before each run (a scratch driver, not committed: import of
+`waboros.targets.pyc`, then `translate(wasm)` and `compile(..., optimize=2)` timed with
+`time.perf_counter`; 153 905 characters of source on every host). Hosts alternated round-robin, three
+rounds.
+
+**it/s:**
+
+| host | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|
+| CPython 3.13.18 | 157.9 | 189.0 | 189.9 | 189.0 |
+| CPython 3.15.0b4, JIT off | 187.7 | 215.5 | 176.8 | 187.7 |
+| CPython 3.15.0b4, JIT on | 196.3 | 187.4 | 220.4 | 196.3 |
+| PyPy 7.3.23 (3.11.15) | 3 257.9 | 3 194.2 | 3 442.6 | 3 257.9 |
+
+**Translation, s (translate + compile; the package import apart):**
+
+| host | run 1 | run 2 | run 3 | median | import (median) |
+|---|---|---|---|---|---|
+| CPython 3.13.18 | 0.059 | 0.057 | 0.083 | 0.059 | 0.040 |
+| CPython 3.15.0b4, JIT off | 0.079 | 0.082 | 0.058 | 0.079 | 0.039 |
+| CPython 3.15.0b4, JIT on | 0.061 | 0.066 | 0.071 | 0.066 | 0.041 |
+| PyPy 7.3.23 (3.11.15) | 0.321 | 0.297 | 0.376 | 0.321 | 0.113 |
+
+The spread within a host (up to 25 % on CPython) is larger than the JIT's effect, so five more rounds of
+the 3.15 pair alone followed (order reversed each round, all valid): JIT on 221.1, 188.9, 210.9, 224.6,
+232.7; off 212.9, 218.0, 207.3, 213.7, 200.3. Over all eight rounds the median is 215.6 on and 210.1
+off (+2.6 %); on beats off in 6 rounds of 8, by −29 to +44 it/s. These five rounds ran without the
+other hosts, so they are not compared with the 3.13 row.
+
+Reading: CPython 3.15's JIT does not change `pyc` CoreMark beyond this machine's noise (+2.6 % on the
+median of eight paired rounds, with per-round differences of both signs), and 3.15 with the JIT off is
+level with 3.13. PyPy runs the same source about 17 times faster than CPython. The translation is
+under 0.1 s on CPython and about 0.3 s on PyPy (its `translate` is about eight times slower there,
+`compile` about the same); either is small against a CoreMark run of 15-22 s.
