@@ -2715,8 +2715,27 @@ KiB unless GiB:
 | neither | gcmod | explicit | refused (exit 1) | | | | | | | | | |
 
 Guard mode ran under valgrind and gdb without trouble (no fault is taken by these modules, so the handler itself
-was not exercised under valgrind). aarch64 RAM: CI job `arm64` prints the same table (step "S0017 step 6.1"); its
-result is to be added here from the log.
+was not exercised under valgrind). **aarch64** (CI job `arm64`, run 48429510694, runner image `ubuntu-24.04-arm`, glibc 2.39; the same
+script, `-Os`, LTO on; static `int main` `VmHWM` 492 KiB):
+
+| build | module | bounds | data+bss | heap peak | heap after inst. | code | memory res / com | GC heap res / com | value stack (com) | collections | VmHWM | VmHWM - main |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| no compiler | small | guard | 44 | 108 | 48 | 4 | 4.0 GiB / 64 | 4.0 GiB / 2,176 | 1,024 | 0 | 796 | 304 |
+| no compiler | small | explicit | 44 | 107 | 47 | 4 | 4.0 GiB / 64 | 4.0 GiB / 2,176 | 1,024 | 0 | 788 | 296 |
+| no compiler | core | guard | 44 | 153 | 80 | 32 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | 0 | 868 | 376 |
+| no compiler | core | explicit | 44 | 140 | 75 | 40 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | 0 | 860 | 368 |
+| no compiler | gcmod | guard | 44 | 217 | 41 | 4 | 0 / 0 | 4.0 GiB / 2,176 | 1,024 | 36 | 2,764 | 2,272 |
+| no compiler | gcmod | explicit | 44 | 216 | 40 | 4 | 0 / 0 | 4.0 GiB / 2,176 | 1,024 | 36 | 2,764 | 2,272 |
+| neither | small | guard | refused (exit 1) | | | | | | | | | |
+| neither | small | explicit | refused (exit 1) | | | | | | | | | |
+| neither | core | guard | 44 | 153 | 80 | 32 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | - | 844 | 352 |
+| neither | core | explicit | 44 | 140 | 75 | 40 | 4.0 GiB / 1,088 | 0 / 0 | 1,024 | - | 832 | 340 |
+| neither | gcmod | guard | refused (exit 1) | | | | | | | | | |
+| neither | gcmod | explicit | refused (exit 1) | | | | | | | | | |
+
+On aarch64 the loader's own figures (data+bss, heap, code) are 1-6 KiB below x86-64's; `VmHWM` above
+`int main` is 48-92 KiB lower for `small` and CoreMark and 12 KiB lower for `gcmod` (the cause is not
+measured).
 
 ### Reading, for Open question 1
 

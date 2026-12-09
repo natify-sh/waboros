@@ -2075,3 +2075,5 @@ When approved and implemented:
   (DECISIONS.md D79, from step 6.1's sizes: the loader without both is 29 % smaller, RAM the same). CI (`sljit`,
   `arm64`) runs the build without both (`build/native-nogc`) on AOT files through `waboros_run`: CoreMark in both
   bounds modes with its self-check, every trap of `traps.wat`, a heap file refused at load. No open questions remain.
+* 2026-12-09: the aarch64 RAM table of step 6.1 added to BENCHMARKS.md from CI (job `arm64`, run 48429510694); step
+  6.1 is complete.
