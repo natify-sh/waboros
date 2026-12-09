@@ -424,6 +424,21 @@ jobs:
         env:
           WABOROS_JIT_WALK_CHECK: "1"
           WABOROS_JIT_REQUIRE: "1"
+      # D79 (the build without a compiler and without GC, the device build): build/native-nogc (WITH_GC=OFF, SLJIT=OFF,
+      # no compiler) runs AOT files alone: CoreMark in both modes (its self-check), every trap of traps.wat, and a
+      # heap file refused at load ("built without GC")
+      - run: |
+          set -o pipefail
+          d=build/native-nogc; A=x86_64
+          for b in guard explicit; do
+            echo "== $d $b"
+            $d/waboros_run build/files/core.jit-$A-$b.wbo setup --wiring > core-nogc.txt
+            uv run python tools/run_coremark_jit.py --check core-nogc.txt
+            while read -r x code; do $d/waboros_run build/files/traps.jit-$A-$b.wbo $x --expect-trap $code; done \
+              < build/files/traps.jit-$A-$b.expect
+            rc=0; $d/waboros_run tests/artifact/data/v1-d75-small-$A-$b.wbo add 40 2 2> nogc-err.txt || rc=$?
+            test $rc = 1 && grep -q "built without GC" nogc-err.txt
+          done
       # S0017 item 8 (step 6c, A9): waboros_run of both sanitizer builds above on the files of the 6b step (make_files):
       # CoreMark in both modes (its self-check), the committed small files with the collector, every trap of
       # traps.wat in both modes (--expect-trap); a sanitizer report ends the program with a failure
@@ -649,6 +664,21 @@ jobs:
         env:
           WABOROS_JIT_WALK_CHECK: "1"
           WABOROS_JIT_REQUIRE: "1"
+      # D79 (the build without a compiler and without GC, the device build): build/native-nogc (WITH_GC=OFF, SLJIT=OFF,
+      # no compiler) runs AOT files alone: CoreMark in both modes (its self-check), every trap of traps.wat, and a
+      # heap file refused at load ("built without GC")
+      - run: |
+          set -o pipefail
+          d=build/native-nogc; A=aarch64
+          for b in guard explicit; do
+            echo "== $d $b"
+            $d/waboros_run build/files/core.jit-$A-$b.wbo setup --wiring > core-nogc.txt
+            uv run python tools/run_coremark_jit.py --check core-nogc.txt
+            while read -r x code; do $d/waboros_run build/files/traps.jit-$A-$b.wbo $x --expect-trap $code; done \
+              < build/files/traps.jit-$A-$b.expect
+            rc=0; $d/waboros_run tests/artifact/data/v1-d75-small-$A-$b.wbo add 40 2 2> nogc-err.txt || rc=$?
+            test $rc = 1 && grep -q "built without GC" nogc-err.txt
+          done
       # S0017 item 8 on aarch64 (step 6c, A9; natively: ASan does not start under qemu-user): ctest and waboros_run
       # under Clang address,undefined,function and GCC address,undefined, as job sljit runs them on x86-64; Clang's
       # sanitizer runtime from apt only if the image lacks it

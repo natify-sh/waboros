@@ -2,7 +2,7 @@
 title: Decisions
 kind: log
 status: current
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # Decisions
@@ -1948,3 +1948,23 @@ to wasm from the same sources. The answers to S0020's open questions:
   MICRO-COMPILERS.md's 4-4.3k. Rejected (S0020 "Alternatives considered"): keeping only the Python
   core, hand-written C ports, Zig or Rust, copy-and-patch, the C loader running the compiler as
   wasm, the wasm -> C -> `cc` route, linking with the system linker.
+
+### D79. The C loader keeps its no-compiler and no-GC builds
+Status: accepted (maintainer, 2026-12-09) · Date: 2026-12-09 · Supersedes: — · Evidence: [BENCHMARKS](BENCHMARKS.md) ("C loader: build sizes and RAM at run time"), [S0017](specs/S0017-c-reference-loader.md) (former Open question 1)
+
+S0017's former Open question 1, option (a): both builds stay. They are the builds for devices that
+run only AOT files, and a later microcontroller or MicroPython port starts from them.
+* **Measured** (x86-64, `-Os`, LTO, static glibc; step 6.1): with a static empty `int main` of
+  691 KB subtracted, the loader is about 280 KB in full, 221 KB without the compiler (-21 %),
+  259 KB without GC (-8 %) and 200 KB without both (-29 %). RAM at run time is the same on CoreMark
+  for all four; a module with the GC heap reserves 4 GiB of address space (2 176 KiB committed in
+  the measured collecting module), which a device without virtual memory cannot give, so there the
+  no-GC build loses nothing and refuses such files at load.
+* **Tested**: CI builds the build without both (`WABOROS_WITH_GC=OFF`, `WABOROS_SLJIT=OFF`, no
+  compiler) on x86-64 and aarch64 and runs AOT files on it with `waboros_run`: CoreMark in both
+  bounds modes with its self-check, every trap of `tests/cloader/traps.wat`, and a heap file
+  refused at load ("built without GC"); its sizes are tracked by `tools/loader_sizes.py`.
+* **Not now**: no further build options, and no microcontroller port. Known limits for that port,
+  to go into its own spec: the 1 MiB value stack and the GC heap's 4 GiB reservation become
+  parameters; glibc numbers do not predict a microcontroller's, which need a Cortex-M build with
+  newlib or picolibc.

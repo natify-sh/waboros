@@ -4,7 +4,7 @@ kind: spec
 id: S0017
 status: approved
 superseded_by:
-related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
+related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, D79, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
 updated: 2026-12-09
 ---
@@ -582,7 +582,7 @@ and exports `begin`, `roots`, `finish` and `is_subtype`.
      `try_table` with `catch`/`catch_ref`, since exceptions live in the heap (S0013 step 6).
    * A module with only `throw_ref` and `catch_all(_ref)` has no heap and runs (ARTIFACT.md
      part 3).
-   * Whether this build stays is Open question 1.
+   * The build stays (D79).
    * The walk is `gc.c`'s, so `WABOROS_JIT_WALK_CHECK=1` checks nothing in this build (step 5c).
    * **When** (C5): `WABOROS_E_NO_GC_BUILD` is given after steps 1-6 have passed, before the
      trampoline copy is adopted, so a malformed `heap` 1 file gets its own step's refusal first, and
@@ -1468,16 +1468,8 @@ and `GE` for `$(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)`.
   pointer may be NULL.
 
 ## Open questions
-1. **Are the no-compiler and no-GC builds worth having?** Decided **after step 6.1's
-   measurement**, of flash and of RAM at run time.
-   * No compiler: kept unless it removes little. It is expected to remove sljit (47-90 KB) plus
-     the C core, and it is the build for devices that run only AOT files.
-   * No GC: free only if it is just the omission of `gc.c` plus a refusal at load. Its cost is one
-     CI row and the `#if`s at the service words and the walk; its gain is `gc.c` (about 1 200
-     lines) and the collector's 11 KB file.
-   * The options: (a) keep both; (b) keep no-compiler, and drop no-GC if it saves less than an
-     agreed share (for example 10 % of the no-compiler build); (c) drop both.
-   * Until then, no-GC is built only as the omission of one file.
+None. *(Former Open question 1, the no-compiler and no-GC builds: decided 2026-12-09 (maintainer),
+option (a), both kept; DECISIONS.md D79.)*
 
 ## Docs this changes
 When approved and implemented:
@@ -2079,3 +2071,7 @@ When approved and implemented:
   BENCHMARKS.md). Unmeasured until S0020: the compiler's own size and RAM. Open question 1 is not yet answered here.
   **Size:** Python ~300 lines of `tools/loader_sizes.py` (budget ~120: three tools, two architectures and the
   cross build in one script), CI +8.
+* 2026-12-09: Open question 1 decided (maintainer): option (a), the no-compiler and no-GC builds both stay
+  (DECISIONS.md D79, from step 6.1's sizes: the loader without both is 29 % smaller, RAM the same). CI (`sljit`,
+  `arm64`) runs the build without both (`build/native-nogc`) on AOT files through `waboros_run`: CoreMark in both
+  bounds modes with its self-check, every trap of `traps.wat`, a heap file refused at load. No open questions remain.

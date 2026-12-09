@@ -2597,7 +2597,7 @@ The same conclusion: the two loaders run the same code at the same speed (within
 
 ## C loader: build sizes and RAM at run time (S0017 step 6.1, 2026-12-09)
 
-The inputs of S0017's Open question 1 (are the no-compiler and no-GC builds worth having). Everything comes from
+The inputs of S0017's former Open question 1 (are the no-compiler and no-GC builds worth having; decided: both stay, D79). Everything comes from
 `tools/loader_sizes.py` (`uv run python tools/loader_sizes.py [--arch x86_64|aarch64]` for flash, `--ram` for RAM);
 builds are in `build/sizes-*`.
 
