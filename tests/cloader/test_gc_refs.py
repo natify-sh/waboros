@@ -97,10 +97,14 @@ def test_exception_payload(st: shim.Store) -> None:
         st.payload(2)
 
 
-def test_a_heap_module_needs_a_collector_without_a_compiler() -> None:
+def test_a_heap_module_needs_a_collector_without_a_compiler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     need(shim.LIB, "build/native's loader library (S0017)")
     if not shim.HOST:
         pytest.skip("the C loader runs code on x86-64 and aarch64 only (S0017 steps 2, 6a)")
+    # explicit files: the default may be guard where the C loader has no handler (Windows, 8a)
+    monkeypatch.setenv("WABOROS_JIT_BOUNDS", "explicit")
     eng, store = shim.Engine(None), None
     try:
         store = shim.Store(eng)
