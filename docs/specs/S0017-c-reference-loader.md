@@ -2142,3 +2142,11 @@ When approved and implemented:
   `VirtualAlloc`); new ctest `loader_entry_win64` runs `test_entry.c` against the Win64 entry bytes on Linux (the
   host entry on Windows x64); CI asserts that uv's Python is native on the runner (`platform.machine()` against
   `RUNNER_ARCH`), so an emulated x64 interpreter on `windows-11-arm` cannot pass for ARM64.
+* 2026-12-11: step 8a accepted on Windows (CI run 48896708201, `cloader` `windows-latest` and `windows-11-arm`,
+  MSVC; the first run, 48891357145, failed one test that compiled with the host's default bounds, guard on
+  Windows, fixed to explicit). Both rows: ctest 100 % (10 and 4 tests); uv's Python native (`AMD64`, `ARM64`);
+  `WABOROS_JIT_REQUIRE=1 pytest tests/cloader` 106 passed, 19 skipped (the guard and POSIX-only cases); CoreMark
+  explicit through `waboros_run` valid (14 980 it/s x64, 17 254 it/s ARM64, one run each, not a measurement); the
+  guard CoreMark file refused at check 5; `step5.txt` explicit with the walk check pass 64 229, fail 0, skip 1 233
+  on both the Python loader and `cloader-jit-<arch>`, `spec_diff` 0 commands both ways; `gc/` and `exceptions/`
+  under stress and poison pass 905, fail 0. Next: 8b.
