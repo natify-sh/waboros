@@ -4,11 +4,12 @@
  * aligned; inside the thread's stack). Code run, then written again at the same address, runs its
  * second version (os_exec_seal's flush, A10; only hardware without DIC/IDC can show a missing one). On aarch64 every C entry starts with `bti jc`; where the CPU has BTI
  * (QEMU -cpu max) a C entry without the pad dies of SIGILL in a child, run after the padded ones
- * passed (LESSONS 37). */
+ * passed (LESSONS 37; Linux only). Portable through the loader's os functions: Windows x64 (Win64)
+ * and ARM64 run it too (step 8a). */
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(__linux__)
+#define BTI_CHILD 1
 #include <signal.h>
 #include <sys/auxv.h>
 #include <sys/wait.h>
@@ -26,7 +27,7 @@ static int bad;
 		}                                                                        \
 	} while (0)
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(_M_X64)
 static const uint8_t ADD[] = {0xf3, 0x0f, 0x1e, 0xfa, 0x48, 0x8b, 0x06, 0x48, 0x03, 0x46, 0x08,
                               0x48, 0x89, 0x06, 0x31, 0xc0, 0xc3}; /* frame[0] += frame[1]; 0 */
 static const uint8_t TRAP[] = {0xf3, 0x0f, 0x1e, 0xfa, 0x48, 0xb8, 0x05, 0, 0, 0,
@@ -43,7 +44,9 @@ static const uint8_t ONE[] = {0xf3, 0x0f, 0x1e, 0xfa, 0xb8, 0x01, 0, 0, 0, 0xc3}
 #define ZERO W(0x52800000u) /* mov w0, #0 */
 #define ADD_BODY W(0xa9402829u), W(0x8b0a0129u), W(0xf9000029u), ZERO, RET /* ldp x9, x10, [x1]; add; str x9, [x1] */
 static const uint8_t ADD[] = {BTI_JC, ADD_BODY};
+#ifdef BTI_CHILD
 static const uint8_t NOPAD[] = {ADD_BODY};
+#endif
 static const uint8_t TRAP[] = {BTI_JC, W(0xd28000a0u), W(0xf2d7dde0u), W(0xf2fbd5a0u), RET}; /* x0 = 0xdeadbeef00000005 */
 static const uint8_t CLOBBER[] = {BTI_JC, W(0xf9403809u), W(0xf900013fu), ZERO, RET}; /* ldr x9, [x0, #112]; str xzr, [x9] */
 static const uint8_t ONE[] = {BTI_JC, W(0x52800020u), RET}; /* mov w0, #1 */
@@ -70,7 +73,7 @@ int main(void) {
 	frame[0] = 0;
 	CHECK(waboros_enter(rt->entry, ctx, frame, rt->sp_stub) == 0);
 	CHECK(frame[0] % 16 == SP_MOD);
-#ifdef __linux__ /* stack bounds on other systems: S0017 steps 7-8 */
+#if defined(__linux__) || defined(_WIN32) /* stack bounds on macOS: S0017 step 7 */
 	CHECK(os_stack_bounds(&lo, &hi) && lo < frame[0] && frame[0] < hi);
 #else
 	(void)lo;
@@ -88,7 +91,7 @@ int main(void) {
 			frame[1] = 2;
 			CHECK(waboros_enter(rt->entry, ctx, frame, (uintptr_t)p) == 0 && frame[0] == 42);
 		}
-		CHECK(p && !mprotect(p, (size_t)m, PROT_READ | PROT_WRITE));
+		CHECK(p && !os_commit(p, m)); /* read-write again (W^X) */
 		if (p) {
 			memcpy(p, ONE, sizeof ONE);
 			CHECK(!os_exec_seal(p, m, sizeof ONE));
@@ -96,7 +99,7 @@ int main(void) {
 			os_unmap(p, m);
 		}
 	}
-#if defined(__aarch64__)
+#ifdef BTI_CHILD
 	if (getauxval(AT_HWCAP2) & (1UL << 17)) { /* BTI: a C entry without its pad is reached by blr */
 		uint64_t m;
 		uint8_t *p = os_exec_map(NOPAD, sizeof NOPAD, &m);

@@ -1,9 +1,10 @@
 # pyright: basic
 """The ctypes shim over `waboros_loader_shared` (S0017 "The harness"): an engine that loads bytes
 and dumps them (step 1); stores, instantiation and calls (step 2, `Store`; the spec engines are in
-`engine.py`). The library is `build/native/libwaboros_loader_shared.so` (or
-`WABOROS_LOADER_LIB`, a file or a directory, as `tests/sljit` finds its library: by ELF machine,
-refused when older than a `native/` source). The test compiler is a callback into the Python
+`engine.py`). The library is `build/native/libwaboros_loader_shared.so` (Windows:
+`waboros_loader_shared.dll`, in `build/native/Release` from the Visual Studio generator) or
+`WABOROS_LOADER_LIB`, a file or a directory, as `tests/sljit` finds its library: by ELF or PE
+machine, refused when older than a `native/` source. The test compiler is a callback into the Python
 compiler of a target (the compiler seam, `compiler.h`), until the embedded one exists (D68)."""
 
 import contextlib
@@ -11,6 +12,7 @@ import ctypes
 import functools
 import hashlib
 import os
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +25,9 @@ from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
 from waboros.targets.jit.common import guard
 
-NAME = "libwaboros_loader_shared.so"
+WIN = sys.platform == "win32"
+NAME = "waboros_loader_shared.dll" if WIN else "libwaboros_loader_shared.so"
+EXE = ".exe" if WIN else ""
 OK, NOT_OURS, REFUSED, NEEDS_COMPILER, E_INTERNAL = 0, 1, 2, 3, 16
 E_NO_GC_BUILD, E_NO_COLLECTOR, E_LINK, E_TYPE, E_ARG = 4, 5, 6, 7, 8
 E_THREAD, E_TRAP, E_INTERRUPT = 9, 10, 11
@@ -36,11 +40,32 @@ HOST = (
 )  # the host's JIT target (empty: none): the tests compile with it
 
 
+def built(d: Path, name: str) -> Path:
+    """`d/name` as a build directory holds it: also in `Release` or `Debug` (the multi-config
+    Visual Studio generator) and, on Windows, a library under MinGW's `lib` prefix."""
+    names = [name, "lib" + name] if WIN and name.endswith(".dll") else [name]
+    for sub in ("", "Release", "Debug"):
+        for n in names:
+            if (d / sub / n).is_file():
+                return d / sub / n
+    return d / name
+
+
+def _pe_or_elf_machine(p: Path) -> int:
+    """The ELF e_machine, or a PE file's machine as an ELF number (0x8664: 62, 0xAA64: 183)."""
+    with p.open("rb") as f:
+        head = f.read(64)
+        if head[:2] != b"MZ":
+            return _machine(p)
+        f.seek(int.from_bytes(head[60:64], "little") + 4)  # e_lfanew, then the PE signature
+        return {0x8664: 62, 0xAA64: 183}.get(int.from_bytes(f.read(2), "little"), 0)
+
+
 def _library() -> Path | None:
     env = os.environ.get("WABOROS_LOADER_LIB")
     dirs = [Path(env)] if env else [ROOT / "build" / "native", ROOT / "build" / "native-a64"]
-    found = [d / NAME if d.is_dir() else d for d in dirs]
-    found = [p for p in found if p.is_file() and _machine(p) == MACHINE]
+    found = [built(d, NAME) if d.is_dir() else d for d in dirs]
+    found = [p for p in found if p.is_file() and _pe_or_elf_machine(p) == MACHINE]
     if not found:
         return None
     native = ROOT / "native"
@@ -178,8 +203,8 @@ def _lib() -> ctypes.CDLL:
     lib.waboros_engine_set_collector.argtypes = [vp, _U8P, ctypes.c_size_t, ctypes.POINTER(_Error)]
     # the interpreter's image never chains (faulthandler, the `signal` module): its handler above
     # the C loader's breaks the chain, with Python's reason (S0017 "The guard handler"; `_broken`
-    # finds the image the same way, `guard._image_finder`)
-    libc = ctypes.CDLL(None)
+    # finds the image the same way, `guard._image_finder`); on Windows a no-op (Decision 12 (9))
+    libc = ctypes.pythonapi if WIN else ctypes.CDLL(None)
     for name in ("Py_IncRef", "PyPy_IncRef"):
         if hasattr(libc, name):
             st = lib.waboros_guard_nonchaining(ctypes.cast(getattr(libc, name), vp), _PY_REASON)

@@ -316,6 +316,48 @@ jobs:
           cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
           cmake --build build/native-nogc
           ctest --test-dir build/native-nogc --output-on-failure
+      # S0017 step 8a (Decision 12): the runtime on Windows x64 and ARM64 without the handler (step 8b): explicit
+      # files run, guard files are refused at check 5; parity with the Python loader through files on this runner.
+      # pytest without faulthandler (Decision 12 (3)); the other GC builds first (test_gc_builds.py needs them)
+      - if: runner.os == 'Windows'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with: { cache-python: true }
+      - if: runner.os == 'Windows'
+        run: uv sync --python 3.13
+      - if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .cache/spec
+          key: spec-${{ runner.os }}-${{ hashFiles('tests/spec/fetch.py', 'tests/spec/spectest.wat') }}
+      - if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          uv run python tests/spec/fetch.py
+          ctest --test-dir build/native -C Release -N | tee ctest-n.txt
+          grep -qw loader_entry ctest-n.txt || exit 1
+          grep -qw loader_link ctest-n.txt || exit 1
+          cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
+          cmake --build build/native-nogc --config Release
+          uv run python -m tests.cloader.collector build/collector.wbo
+          cmake -S native -B build/native-cwbo -DWABOROS_COLLECTOR_WBO="$(pwd -W)/build/collector.wbo" -DWABOROS_SLJIT=OFF
+          cmake --build build/native-cwbo --config Release
+          WABOROS_JIT_REQUIRE=1 uv run pytest -q -p no:faulthandler tests/cloader
+          A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
+          M=$(uv run python -c "import platform; print(platform.machine())"); echo "python machine: $M"
+          [ "$M" = "$RUNNER_ARCH" ] || [ "$M" = AMD64 -a "$RUNNER_ARCH" = X64 ] || { echo "python is not native: $M on $RUNNER_ARCH" >&2; exit 1; }
+          R=build/native/Release/waboros_run.exe
+          uv run python -m tests.cloader.make_files build/files
+          $R build/files/core.jit-$A-explicit.wbo setup --wiring | tee c-explicit.txt
+          uv run python tools/run_coremark_jit.py --check c-explicit.txt
+          $R --check build/files/core.jit-$A-guard.wbo | tee c-guard.txt  # --check exits 0 on a refusal
+          grep -q "refused check=5" c-guard.txt
+          export WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_WALK_CHECK=1 S5="$(cat tests/cloader/step5.txt)"
+          WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine jit-$A --json py.json $S5
+          uv run python -m tests.spec.run --engine cloader-jit-$A --json c.json $S5
+          uv run python tools/spec_diff.py py.json c.json
+          uv run python tools/spec_diff.py c.json py.json
+          WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 uv run python -m tests.spec.run --engine cloader-jit-$A \
+            $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.

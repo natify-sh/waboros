@@ -3,13 +3,16 @@
  * host (`x86_64.runtime("sysv")`) and, on Linux aarch64 (step 6a), `aarch64.runtime()`, tied by
  * tests/cloader/test_entry_bytes.py. No artifact carries them. One executable copy per process,
  * mapped on first use under the process lock. The AAPCS64 pair starts with `bti jc` and never
- * touches x18. macOS arm64 (MAP_JIT, step 7) and Windows (step 8) come later; the Win64 bytes run on
- * Linux x86-64 in the Win64 test build (WABOROS_TEST_WIN64, S0017 A6), called as `ms_abi`. */
+ * touches x18 (the TEB on Windows). On Windows x64 the Win64 bytes are the host's own convention;
+ * on Windows ARM64 the AAPCS64 pair runs as on Linux (step 8a). macOS arm64 (MAP_JIT) is step 7. The
+ * Win64 bytes also run on Linux x86-64 in the Win64 test build (WABOROS_TEST_WIN64, S0017 A6),
+ * called as `ms_abi`. */
 #include <stddef.h>
 
 #include "internal.h"
 
-#if defined(WABOROS_TEST_WIN64) /* the Win64 test build (S0017 A6): `x86_64.runtime("win64")` */
+#if defined(WABOROS_TEST_WIN64) || (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__)))
+/* Windows x64, or the Win64 test build (S0017 A6): `x86_64.runtime("win64")` */
 /* entry(rcx ctx, rdx frame, r8 c_entry) keeping rsi, rdi and xmm6-15, then sp_stub (a SysV C entry) */
 static const uint8_t ENTRY_WIN64[] = {
 	0xf3, 0x0f, 0x1e, 0xfa, 0x53, 0x56, 0x57, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, 0x48, 0x81, 0xec,
@@ -55,9 +58,9 @@ static const uint8_t ENTRY_SYSV[] = {
 #define SP_STUB SP_STUB_SYSV
 #define ENTRY_RET ENTRY_SYSV_RET
 #define ENTRY_SAVED ENTRY_SYSV_SAVED
-#elif defined(__aarch64__) && defined(__linux__)
-/* macOS arm64 (MAP_JIT) is step 7. This gate also covers Linux musl aarch64 and Android arm64,
- * which are step 9's rows (S0017 "Rows") and not tested yet */
+#elif (defined(__aarch64__) || defined(_M_ARM64)) && (defined(__linux__) || defined(_WIN32))
+/* Linux and Windows ARM64 (step 8a); macOS arm64 (MAP_JIT) is step 7. This gate also covers Linux
+ * musl aarch64 and Android arm64, which are step 9's rows (S0017 "Rows") and not tested yet */
 /* entry(x0 ctx, x1 frame, x2 c_entry), then sp_stub (a C entry: frame[0] = sp) */
 static const uint8_t ENTRY_AAPCS64[] = {
 	0xdf, 0x24, 0x03, 0xd5, 0xfd, 0x7b, 0xb8, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9,

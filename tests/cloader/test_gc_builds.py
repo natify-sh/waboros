@@ -39,7 +39,7 @@ def _host(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _child(build: str, code: str) -> None:
     """`code` in a child with the library of build/<build> (skipped when it is not built)."""
-    lib = ROOT / "build" / build / shim.NAME
+    lib = shim.built(ROOT / "build" / build, shim.NAME)
     if not lib.is_file():
         if os.environ.get("WABOROS_JIT_REQUIRE") == "1":
             pytest.fail(f"{lib} is not built")
@@ -196,7 +196,8 @@ def test_a_bad_embedded_collector_fails_the_engine(tmp_path: Path) -> None:
         ["cmake", "--build", b, "--target", "waboros_run"], check=True, capture_output=True
     )
     host = DATA / f"v1-d75-host-{shim.ARCH}-explicit-thin.wbo"
-    r = subprocess.run([b / "waboros_run", "--check", host], capture_output=True, text=True)
+    run = shim.built(b, "waboros_run" + shim.EXE)
+    r = subprocess.run([run, "--check", host], capture_output=True, text=True)
     assert r.returncode == 2 and "the embedded GC collector: not the GC collector" in r.stderr, (
         r.stderr
     )

@@ -1,9 +1,14 @@
 /* waboros_run (S0017): the program over the loader. Step 1: --version, --dump FILE and
  * --check FILE... (the reader only). Step 6b (A1): the run mode, `waboros_run FILE.wbo EXPORT [ARGS...]
- * [--wiring] [--collector F.wbo] [--expect-trap N] [--guard]`: POSIX only until step 8 (the runtime is not built
- * for Windows yet). */
+ * [--wiring] [--collector F.wbo] [--expect-trap N] [--guard]`; on Windows since step 8a. */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 199309L /* clock_gettime under -std=c99 */
+#endif
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> /* QueryPerformanceCounter */
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,14 +81,6 @@ static int load(waboros_engine *g, const char *path, int dump) {
 }
 
 /* ---------------------------------------------------------------- the run mode (A1) */
-#ifdef _WIN32
-static int run(int argc, char **argv) {
-	(void)argc;
-	(void)argv;
-	fprintf(stderr, "waboros_run: run mode: not on this OS yet (S0017 step 8)\n");
-	return 2;
-}
-#else
 typedef struct {
 	waboros_store *store;
 	waboros_extern mem; /* the exported "memory", once instantiated */
@@ -91,9 +88,19 @@ typedef struct {
 } Wiring;
 
 static uint64_t now_ms(void) {
+#ifdef _WIN32
+	LARGE_INTEGER c, f; /* never fail on Windows XP and later; f is fixed at boot */
+	uint64_t t, hz;
+	QueryPerformanceCounter(&c);
+	QueryPerformanceFrequency(&f);
+	t = (uint64_t)c.QuadPart;
+	hz = (uint64_t)f.QuadPart;
+	return t / hz * 1000u + t % hz * 1000u / hz;
+#else
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+#endif
 }
 
 static int32_t host_millis(void *env, uint64_t *slots) {
@@ -312,7 +319,6 @@ out:
 	fflush(stdout);
 	return rc;
 }
-#endif
 
 int main(int argc, char **argv) {
 	waboros_engine *g;

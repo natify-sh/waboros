@@ -2114,3 +2114,31 @@ When approved and implemented:
   right on Windows ARM64; the shim has never run on Windows (ELF lookup, `CDLL(None)`, the `Release` directory);
   the handler must not be ASan-instrumented (ASan commits its shadow from its own vectored handler behind ours);
   wine 9.0 aborts at start in this container, so runs are CI-only.
+* 2026-12-11: step 8a (Windows x64 and ARM64 without the handler). `native/loader/os_windows.c`: `VirtualAlloc`
+  read-write, the copy, `VirtualProtect` to `PAGE_EXECUTE_READ` and `FlushInstructionCache` (both
+  architectures), reservations `MEM_RESERVE`/`PAGE_NOACCESS`, commits `MEM_COMMIT`/`PAGE_READWRITE`,
+  `VirtualFree(MEM_RELEASE)` (every caller frees a whole mapping), `SRWLOCK`, `GetCurrentThreadId`, raw
+  `GetCurrentThreadStackLimits`; the guard functions refuse as `os_posix.c` without `WABOROS_GUARD`, and
+  `waboros_guard_nonchaining` returns OK. `entry.c`: the Win64 bytes on `_WIN32` x64 (the host's convention, no
+  `ms_abi`), the AAPCS64 bytes on `_WIN32` ARM64. CMake builds the runtime and GC sources everywhere (`os_windows.c`
+  or `os_posix.c`), `WABOROS_RUNTIME` on Windows too, `WABOROS_COLLECTOR_WBO` no longer refused there;
+  `loader_entry` and `loader_link` on Windows (`test_entry.c` rewrites its page through `os_commit`, not
+  `mprotect`). `waboros_run`'s run mode on Windows (`QueryPerformanceCounter`). The shim: the DLL
+  (`waboros_loader_shared.dll`, MinGW's `lib` prefix too) in the build directory or its `Release`/`Debug`, its
+  machine from the PE header (0x8664, 0xAA64), `ctypes.pythonapi` instead of `CDLL(None)`; `shim.built` finds
+  `waboros_run(.exe)` for `test_waboros_run.py` and `test_gc_builds.py`. CI `cloader`, Windows rows: uv, the spec
+  fetch, the no-GC and embedded-collector builds (`test_gc_builds.py` needs them), `tests/cloader` with
+  `WABOROS_JIT_REQUIRE=1 -p no:faulthandler`, CoreMark explicit `--check`, the guard CoreMark file refused at
+  check 5 (`--check` exits 0 on a refusal: the text is checked), `step5.txt` explicit with the walk check and
+  `spec_diff` both ways against the Python loader through files, `gc/` and `exceptions/` under stress and poison.
+  Here: ctest 13/13 (`loader_link_win64` among them; 14/14 after the review); `tests/cloader` 124 passed, 1 skipped; the explicit
+  step-5 loop pass 64 229, fail 0, skip 1 233; mingw-w64 x64 (loader, DLL, `waboros_run.exe`, both ctests, with
+  and without GC, linked) and `clang --target=aarch64-w64-mingw32 -c` clean with
+  `-std=c99 -Wall -Wextra -Wconversion -Wvla`; a CMake configure with the mingw toolchain builds and lists
+  `loader_entry` and `loader_link`. The Windows runs themselves are CI's. **Size:** C ~170 (os_windows.c 121),
+  CMake ~15, Python ~45, CI ~39. Review (2026-12-11): no must-fix; fixed: the `ctest -N` listing check was an
+  `&&` list that `bash -e` does not stop on (each `grep` now exits on failure); `os_commit` calls `VirtualProtect`
+  after the commit (pages already committed, such as a sealed code page, become read-write without relying on
+  `VirtualAlloc`); new ctest `loader_entry_win64` runs `test_entry.c` against the Win64 entry bytes on Linux (the
+  host entry on Windows x64); CI asserts that uv's Python is native on the runner (`platform.machine()` against
+  `RUNNER_ARCH`), so an emulated x64 interpreter on `windows-11-arm` cannot pass for ARM64.

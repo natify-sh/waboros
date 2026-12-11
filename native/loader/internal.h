@@ -6,7 +6,7 @@
 #include "compiler.h"
 #include "waboros.h"
 
-/* ---------------------------------------------------------------- the platform layer (os_posix.c) */
+/* ---------------------------------------------------------------- the platform layer (os_posix.c, os_windows.c) */
 typedef struct os_mutex os_mutex;
 os_mutex *os_lock_new(void); /* NULL: out of memory */
 void os_lock_free(os_mutex *);

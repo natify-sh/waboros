@@ -18,7 +18,7 @@ from waboros.runtime.store import StoreState
 from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
 
-RUN = ROOT / "build" / "native" / "waboros_run"
+RUN = shim.built(ROOT / "build" / "native", "waboros_run" + shim.EXE)
 DATA = ROOT / "tests" / "artifact" / "data"
 BOUNDS = ("guard", "explicit")
 

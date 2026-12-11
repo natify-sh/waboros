@@ -178,6 +178,14 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   loader through files empty both ways. `test_runtime.py`'s D71 test loads a thin file re-labelled with
   another compiler version (E1) beside the original: the instances' `HOST_BRIDGE` (context word 8, read
   with `waboros_debug`'s `host_bridge`) differ, and calls through a funcref table cross both ways.
+  S0017 step 8a (Windows x64 and ARM64, no handler yet): `cloader` on `windows-latest` and `windows-11-arm`
+  lists `loader_entry` and `loader_link` in ctest, runs `tests/cloader` (`WABOROS_JIT_REQUIRE=1`, `-p
+  no:faulthandler`; the shim finds `build/native/Release/waboros_loader_shared.dll` by its PE machine),
+  CoreMark explicit through `waboros_run` with `--check`, the guard CoreMark file refused at check 5, and
+  `step5.txt` on `cloader-jit-<arch>` (explicit, walk check; `gc/` and `exceptions/` also under stress and
+  poison) with `spec_diff` empty both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` on the
+  same runner (Decision 12 (10): parity, not Linux's counts). Locally the Windows sources are only compiled
+  (mingw-w64 x64 linked, `clang --target=aarch64-w64-mingw32`): wine does not start here.
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
   `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.
