@@ -46,7 +46,7 @@ The D25 parity test (`tests/spec/test_runner.py`) requires every JIT to fail wha
 | QEMU user-mode | JIT targets for other architectures in CI; `jit-aarch64` BTI (the arm64 Linux runner's CPU has none): job `arm64-bti` on an arm64 runner, the venv's Python under `qemu-aarch64` (a wrapper, `qpython`, also makes the tests' child interpreters start under QEMU: natively they would run without BTI); `tools/run_arm64.py` for a local run on x86; an SSE2-only x86-64 CPU (`qemu64` without SSE3, SSSE3, SSE4 and popcnt) for the SIMD tests and the `simd` spec run of `jit-x86_64` (S0005) |
 
 The runtime package itself declares **no** dependencies; these live in a development group.
-The Python ones are the uv `dev` group in `pyproject.toml` (`uv sync`); wasmtime 50.0.1 needs
+The Python ones are the uv `dev` group in `pyproject.toml` (`uv sync`); wasmtime 51.0.0 needs
 Python ≥ 3.9; with the floor at 3.11 (D19) no markers are needed (all dev
 tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
 
