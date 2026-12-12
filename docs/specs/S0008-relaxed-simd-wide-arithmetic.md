@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D19, D22, D24, D25, D35, D39, D41, D42, D47, D48, S0001, S0005, R3]
 owner: maintainer
-updated: 2026-11-04
+updated: 2026-11-30
 ---
 
 # S0008 Relaxed SIMD (deterministic profile; madd native per target) and wide arithmetic on pyc, jit-x86_64 and jit-aarch64
@@ -124,8 +124,8 @@ patterns), NaN lanes by class. For madd/nmadd see "Semantics".
 
 ### Wide arithmetic: one backend method (D39)
 ```python
-def wide(self, op: str, dst: Slot, args: tuple[Operand, ...]) -> None: ...
-# op: "add128" | "sub128" (args a_lo, a_hi, b_lo, b_hi) | "mul_wide_s" | "mul_wide_u" (args x, y),
+def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None: ...
+# op: ADD128 | SUB128 (args a_lo, a_hi, b_lo, b_hi) | MUL_WIDE_S | MUL_WIDE_U (args x, y),
 # wasm order; the low 64 bits of the result into slot dst.k, the high 64 bits into dst.k + 1
 ```
 Contract (in the style of D39): operands are `Imm` (unsigned 64-bit), `Reg` (`tos` or a pinned pool
@@ -414,3 +414,6 @@ All decided (maintainer, 2026-11-04).
   native arm64 run (`arm64` job: `uv run pytest tests/jit` on `ubuntu-24.04-arm` with the dev group,
   which has wasmtime): on `jit-aarch64` the same test also compares madd/nmadd with Wasmtime (whose
   deterministic switch fuses them, as aarch64 does), besides the fused reference.
+* 2026-11-30: `wide`'s selector is `lir.WideOp` (`ADD128`, `SUB128`, `MUL_WIDE_S`, `MUL_WIDE_U`)
+  instead of a string, as every D39 selector is now ([S0019](S0019-lir-vocabulary.md) step 1); the
+  signature above is updated; the code is unchanged (D35 lists identical).

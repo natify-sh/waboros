@@ -193,7 +193,7 @@ console.log(out);
 
 ```
 npm install pyodide                          # 314.0.7
-python3 -m venv .venv && .venv/bin/pip install wasm-tools-package   # wasm-tools 1.263.0
+python3 -m venv .venv && .venv/bin/pip install wasm-tools-package   # wasm-tools 1.264.0
 node run_side.mjs
 node run_direct.mjs
 ```
