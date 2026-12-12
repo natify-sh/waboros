@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D23, D24, D25, D27, D29, D35, D36, D37, D39, D44, D45, D47, D48, S0001, S0003, S0006, S0007, R3, R6]
 owner: maintainer
-updated: 2026-11-24
+updated: 2026-12-12
 ---
 
 # S0009 memory64 and table64 (Wasm 3.0) on pyc, jit-x86_64 and jit-aarch64
@@ -697,3 +697,6 @@ document to update"):
   moves: a non-shared memory's base and size may change at any host call, libcall or record call,
   for i32 as for i64 (code reloads them, as it already does); the 4 GiB + 32 MiB reservation is the
   64-bit runtime's. No code change.
+* 2026-12-12: the oracle at Wasmtime 51.0.0 (Dependabot, maintainer-approved) passes `table_grow64.wast:46` (it returns -1
+  as the spec and our targets do, where 50.0.1 raised out-of-memory); the entry leaves `xfail/wasmtime.txt`, now empty
+  (CI run 48985661579 reported it as an xpass).
