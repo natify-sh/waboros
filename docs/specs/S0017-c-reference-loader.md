@@ -2188,3 +2188,11 @@ When approved and implemented:
   children, gives `LoadLibraryA` a path with `\`, and names the cases that ran (CI greps "cases 0-9 ran, two
   copies"); docstrings of `shim.py` and `engine.py` name the Windows rows; "Risks" names the never-removed
   vectored handler (a `FreeLibrary` would leave it dangling).
+* 2026-12-12: step 8b accepted on Windows (CI run 48989061643, head 711aa7c, `cloader` `windows-latest` and
+  `windows-11-arm`, MSVC). Both rows, `build/native-guard` (`-DWABOROS_GUARD=ON`): ctest 100 %, `loader_guard_win`
+  printed "cases 0-9 ran, two copies"; `WABOROS_JIT_REQUIRE=1 pytest tests/cloader` 120 passed, 8 skipped (the
+  POSIX-only signal cases and two not about the handler; no guard skip); CoreMark through `waboros_run` valid in
+  guard (16 800 it/s x64, 19 460 it/s ARM64) and explicit (14 973, 17 232; one run each, not a measurement); every
+  `step5.txt` run of the step (the three bounds modes with the walk check) pass 64 229, fail 0, skip 1 233,
+  `spec_diff` empty both ways in guard and explicit. The 8a step on the same run unchanged (guard file refused at
+  check 5). Next: the commit turning `WABOROS_GUARD` ON on Windows (Decision 12 (8)).
