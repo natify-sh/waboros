@@ -1,7 +1,8 @@
 /* The platform layer on Windows x64 and ARM64 (S0017 Decision 12, step 8a): memory with W^X,
  * reservations, locks, the thread id and the stack bounds, after execmem.py's Windows branch and
- * instance.py `_stack_bounds` (the oracle). No fault handler yet (step 8b): guard files are refused
- * at step 5 and explicit files run, as os_posix.c built without WABOROS_GUARD. */
+ * instance.py `_stack_bounds` (the oracle); the vectored fault handler (step 8b, WABOROS_GUARD), whose
+ * registry is guard.c's. Built without WABOROS_GUARD, guard files are refused at step 5 and explicit
+ * files run, as os_posix.c without it. */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -100,7 +101,71 @@ int os_stack_bounds(uint64_t *lo, uint64_t *hi) {
 	return l != 0 && h > l;
 }
 
-/* ---------------------------------------------------------------- the guard handler: step 8b */
+/* ---------------------------------------------------------------- the guard handler (S0017 step 8b)
+ * A vectored exception handler, after common/guard.py `_install_vectored` and the `windows` branch of
+ * x86_64/abi.py and aarch64/abi.py `fault_handler` (the oracle; Wasmtime's vectored_exceptions.rs
+ * does the same): first in the list (`AddVectoredExceptionHandler(1, h)`), once per process, never
+ * removed. Ours only for EXCEPTION_ACCESS_VIOLATION (with its two parameters) whose PC (`Rip`, `Pc`)
+ * is a fault point and whose ExceptionInformation[1] lies in a reservation (guard.c); then the PC
+ * becomes the resume address, nothing else changes, and execution continues. Everything else goes on
+ * down the list (EXCEPTION_CONTINUE_SEARCH): the OS walks it, so nothing is chained. */
+#ifdef WABOROS_HANDLER
+static PVOID veh; /* the handle: set once under the process lock with a release store, read with an acquire load */
+#if defined(__GNUC__) || defined(__clang__)
+#define VEH_LOAD() __atomic_load_n(&veh, __ATOMIC_ACQUIRE)
+#define VEH_STORE(v) __atomic_store_n(&veh, (v), __ATOMIC_RELEASE)
+#else
+#define VEH_LOAD() ReadPointerAcquire(&veh)
+#define VEH_STORE(v) WritePointerRelease(&veh, (v))
+#endif
+
+WB_NO_ASAN static LONG CALLBACK handler(PEXCEPTION_POINTERS ep) {
+	const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+	CONTEXT *c = ep->ContextRecord;
+	uint64_t to;
+	if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+#if defined(_M_X64) || defined(__x86_64__)
+	to = guard_claim((uint64_t)c->Rip, (uint64_t)er->ExceptionInformation[1]);
+	if (!to) return EXCEPTION_CONTINUE_SEARCH;
+	c->Rip = (DWORD64)to;
+#else
+	to = guard_claim((uint64_t)c->Pc, (uint64_t)er->ExceptionInformation[1]);
+	if (!to) return EXCEPTION_CONTINUE_SEARCH;
+	c->Pc = (DWORD64)to;
+#endif
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void say(char *why, size_t n, const char *s) {
+	if (why && n) snprintf(why, n, "%s", s);
+}
+
+int os_guard_install(char *why, size_t n) {
+	int r = 0;
+	os_lock(NULL);
+	if (!VEH_LOAD()) {
+		PVOID h = NULL;
+		if (guard_init()) {
+			say(why, n, "out of memory (the guard registry)");
+			r = -1;
+		} else if (!(h = AddVectoredExceptionHandler(1, handler))) {
+			say(why, n, "AddVectoredExceptionHandler failed");
+			r = -1;
+		}
+		VEH_STORE(h);
+	}
+	os_unlock(NULL);
+	return r;
+}
+
+/* a vectored handler cannot be removed or displaced by others: never broken once installed. No lock:
+ * this runs at every entry and after every host call */
+int os_guard_broken(char *why, size_t n) {
+	if (VEH_LOAD()) return 0;
+	say(why, n, "not installed");
+	return 1;
+}
+#else
 int os_guard_install(char *why, size_t n) {
 	if (why && n) snprintf(why, n, "this build has no fault handler for this host (S0017 \"Rows\")");
 	return -1;
@@ -109,13 +174,9 @@ int os_guard_broken(char *why, size_t n) {
 	if (why && n) snprintf(why, n, "not installed");
 	return 1;
 }
+#endif
 /* a no-op on Windows: a vectored handler cannot be displaced (Decision 12 (9)) */
 int waboros_guard_nonchaining(const void *addr, const char *reason) {
 	(void)addr, (void)reason;
 	return WABOROS_OK;
 }
-int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map, uint64_t count) {
-	(void)kind, (void)lo, (void)hi, (void)map, (void)count;
-	return -1;
-}
-void os_guard_remove(uint32_t kind, int64_t slot) { (void)kind, (void)slot; }

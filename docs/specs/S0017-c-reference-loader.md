@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, D79, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-09
+updated: 2026-12-12
 ---
 
 # S0017 The C reference loader
@@ -225,7 +225,8 @@ native/
     collector_wasm.c      collector.wasm as a committed byte array (Decision 5)
     entry.c               the runtime's `entry` and `sp_stub` per architecture and convention as
                           byte arrays, tied to `entry.py` by a test
-    guard.c               the guard registry, shared by both os files (Decision 12; step 8b)
+    guard.c               the guard registry and guard_claim (the handlers' lookup), shared by both
+                          os files (Decision 12 (1); step 8b)
     os_posix.c            Linux and macOS: memory, locks, stack bounds, the signal handler
     os_windows.c          Windows: memory, locks, stack bounds, the vectored handler
     compiler.h            the seam
@@ -1017,21 +1018,25 @@ instance's roots registered (B6).
     emitted handler does not do this yet (S0006, RISKS R6);
   * Windows returns `EXCEPTION_CONTINUE_SEARCH`.
 * **Reading the registry** (4a review): the handler loads a table's head and an entry's `hi` with
-  acquire loads and writers store them with release stores (GCC/Clang `__atomic` builtins; plain
-  moves on x86-64, the barriers aarch64 needs; C11 atomics wait for D58). An entry whose `lo` is 0
+  acquire loads and writers store them with release stores (`guard.c`, step 8b: GCC/Clang `__atomic`
+  builtins; under MSVC winnt.h's `ReadAcquire64`, `WriteRelease64`, and `ReadNoFence64`/`WriteNoFence64`
+  for the relaxed words; plain moves on x86-64, the barriers aarch64 needs; C11 atomics wait for D58).
+  An entry whose `lo` is 0
   is skipped, and the scan goes on after a fault point is not found in an area, so a reader that
   pairs a freed `lo` with a reused slot's new `hi` never hides the real area. A removal stores
   `hi` 0 first with a release store. That orders the stores before it, not the relaxed stores of
   `lo`, `map` and `count` after it.
   * What keeps a reader safe: it skips an entry whose `hi` or `lo` reads 0, and `map` points into
     the file's bytes, which are freed only after the area is unmapped.
-  * The removal ends with a full fence (`__atomic_thread_fence(__ATOMIC_SEQ_CST)`, A11; the 4a
-    reviewer's barrier before munmap), so the zeroed words reach every core before the address can
-    be reused.
+  * The removal ends with a full fence (`__atomic_thread_fence(__ATOMIC_SEQ_CST)` under GCC/Clang,
+    `MemoryBarrier()` under MSVC; A11; the 4a reviewer's barrier before munmap), so the zeroed words
+    reach every core before the address can be reused.
   * The fence cannot stop a handler that has already loaded `hi`. Such a handler only compares
     numbers and reads `map` from bytes that are still alive.
-  * On x86-64 the fence is an `mfence`. The Python runtime has none (its writes go through ctypes),
-    and the fence changes nothing it can observe.
+  * The fence per compiler: GCC/Clang x86-64 an `mfence`, aarch64 `dmb ish`; MSVC x64 a locked
+    read-modify-write on the stack (`__faststorefence`), not an `mfence`, which orders the stores the
+    same way; MSVC ARM64 a `dmb` (`__dmb`). The Python runtime has none (its writes go through
+    ctypes), and the fence changes nothing it can observe.
 * **The PC and the fault address on Linux aarch64** (step 6a): `uc_mcontext.pc` is read and
   written, and the fault address is `si_addr`, as `aarch64/abi.py` `fault_handler` (`UC_PC`).
   x18 is never written.
@@ -1444,7 +1449,9 @@ and `GE` for `$(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)`.
   * four mechanisms on eight guard rows, Android's beside ART;
   * a second handler beside Python's in the shim process;
   * on Windows, faulthandler in front of ours (LESSONS 59), which the C loader cannot see;
-  * under CET, a resume address that is not registered ends the process.
+  * under CET, a resume address that is not registered ends the process;
+  * on Windows the vectored handler is never removed, so unloading the loader's DLL (`FreeLibrary`)
+    would leave a dangling handler in the list; ctypes never unloads a DLL (step 8b review).
   S0006's chaining is the contract. ctest checks both install orders, `waboros_run` runs guard
   traps with no Python handler, and step 8 runs a `/CETCOMPAT` build.
 * **Old bridges**: a pre-D75 file's host call could go to the wrong function (the check is
@@ -2150,3 +2157,34 @@ When approved and implemented:
   guard CoreMark file refused at check 5; `step5.txt` explicit with the walk check pass 64 229, fail 0, skip 1 233
   on both the Python loader and `cloader-jit-<arch>`, `spec_diff` 0 commands both ways; `gc/` and `exceptions/`
   under stress and poison pass 905, fail 0. Next: 8b.
+* 2026-12-12: step 8b (the vectored handler, Windows x64 and ARM64; not yet run on Windows). The registry moved
+  unchanged from `os_posix.c` into `native/loader/guard.c` (Decision 12 (1)): the tables, `os_guard_add`/`_remove`,
+  `guard_init` and `guard_claim(pc, addr)`, the lookup both handlers call (the resume address, or 0), with `__atomic`
+  under GCC/Clang and winnt.h's `ReadAcquire64`/`WriteRelease64`/`MemoryBarrier` under MSVC; `os_*.c` keep the
+  handler, its installation and `broken`. `WABOROS_HANDLER` (`internal.h`) names the rows with a handler (Linux
+  glibc x86-64/aarch64, Windows x64/ARM64, with `WABOROS_GUARD`). `os_windows.c`: `AddVectoredExceptionHandler(1,
+  h)` once under the process lock; ours only for `EXCEPTION_ACCESS_VIOLATION` with at least two parameters, `Rip`
+  (x64) or `Pc` (ARM64) at a fault point and `ExceptionInformation[1]` in a reservation, then the PC set to the
+  resume address and `EXCEPTION_CONTINUE_EXECUTION`, else `EXCEPTION_CONTINUE_SEARCH`, as the Python runtime's
+  emitted handler; `broken` 0 once installed; the handler and `guard_claim` are `no_sanitize_address`
+  (`WB_NO_ASAN`). `WABOROS_GUARD` defaults OFF on Windows (Decision 12 (8)). Tests: ctest `loader_guard_win` and
+  `loader_link_guard` on Windows (TESTING.md), `test_guard.py`'s Windows cases, `test_waboros_run.py` takes
+  `waboros_run` beside the shim's library. CI (`cloader`, Windows rows): `build/native-guard` with
+  `-DWABOROS_GUARD=ON`, its ctest with both tests listed, `pytest tests/cloader` and `waboros_run` from it, CoreMark
+  guard and explicit `--check`, `step5.txt` in the three bounds modes with the walk check, `spec_diff` both ways in
+  guard and explicit; the 8a step keeps `build/native` without the handler (guard file refused at check 5).
+  CET continuation targets (8c) are not registered: `python.exe` and CMake's test programs are not CETCOMPAT. Here
+  (Linux x86-64): ctest 100 % (14), the step-5 loops unchanged (three modes, both engines: pass 64 229, fail 0,
+  skip 1 233), the GCC `address,undefined` loader ctests 100 %, `pytest tests/cloader` 124 passed, 4 skipped; mingw
+  x64 (loader, DLL, `waboros_run.exe`, `waboros_test_guard_win.exe`, linked; a CMake configure lists
+  `loader_guard_win` only with `-DWABOROS_GUARD=ON`) and `clang --target=aarch64-w64-mingw32 -c` clean with
+  `-std=c99 -Wall -Wextra -Wconversion -Wvla`.
+  Review of 8b (independent, no must-fix); applied: the shim expects the handler where
+  `WABOROS_CLOADER_GUARD=1` (`guard_row`), so in CI's Windows guard build a refused install fails
+  `test_guard.py` and `test_waboros_run.py`'s guard cases under `WABOROS_JIT_REQUIRE=1` instead of skipping, and
+  the CI step fails on any of their skips but the POSIX-only ones (`-rs`); "Reading the registry" names the MSVC
+  mapping and the fence per compiler; `os_guard_broken` on Windows reads the handle with an acquire load (no lock;
+  published with a release store under the install lock); `loader_guard_win` passes its std handles to the
+  children, gives `LoadLibraryA` a path with `\`, and names the cases that ran (CI greps "cases 0-9 ran, two
+  copies"); docstrings of `shim.py` and `engine.py` name the Windows rows; "Risks" names the never-removed
+  vectored handler (a `FreeLibrary` would leave it dangling).

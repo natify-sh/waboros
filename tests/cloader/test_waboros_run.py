@@ -13,12 +13,15 @@ import pytest
 
 from tests.cloader import make_files, shim
 from tests.cloader.make_files import ROOT
+from tests.jit import need
 from waboros.runtime import link
 from waboros.runtime.store import StoreState
 from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
 
-RUN = shim.built(ROOT / "build" / "native", "waboros_run" + shim.EXE)
+# beside the shim's library (WABOROS_LOADER_LIB: CI's Windows guard build, S0017 step 8b)
+_DIR = shim.LIB.parent if shim.LIB else ROOT / "build" / "native"
+RUN = shim.built(_DIR, "waboros_run" + shim.EXE)
 DATA = ROOT / "tests" / "artifact" / "data"
 BOUNDS = ("guard", "explicit")
 
@@ -50,8 +53,11 @@ def wbo(files: Path, name: str, bounds: str) -> Path:
 
 
 def need_guard(bounds: str) -> None:
-    if bounds == "guard" and not shim.guard_handler():
-        pytest.skip("this build of the C loader has no guard handler here")
+    if bounds != "guard" or shim.guard_handler():
+        return
+    if shim.guard_row():  # a build without the handler fails here under WABOROS_JIT_REQUIRE=1
+        need(False, "the C loader's guard handler (WABOROS_GUARD, S0017)")
+    pytest.skip("this build of the C loader has no guard handler here")
 
 
 def py_small(path: Path) -> dict[str, list[int]]:

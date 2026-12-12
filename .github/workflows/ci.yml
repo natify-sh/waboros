@@ -358,6 +358,39 @@ jobs:
           uv run python tools/spec_diff.py c.json py.json
           WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 uv run python -m tests.spec.run --engine cloader-jit-$A \
             $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+      # S0017 step 8b: the vectored handler in a second build with -DWABOROS_GUARD=ON (OFF by default on Windows until
+      # this step passes on both rows, Decision 12 (8)); the shim and waboros_run from that build (WABOROS_LOADER_LIB)
+      - if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          cmake -S native -B build/native-guard -DWABOROS_GUARD=ON -DWABOROS_SLJIT=OFF
+          cmake --build build/native-guard --config Release
+          ctest --test-dir build/native-guard -C Release --output-on-failure
+          ctest --test-dir build/native-guard -C Release -N | tee ctest-g.txt
+          grep -qw loader_guard_win ctest-g.txt || exit 1
+          grep -qw loader_link_guard ctest-g.txt || exit 1
+          ctest --test-dir build/native-guard -C Release -R loader_guard_win -V | tee guard-win.txt
+          grep -q "cases 0-9 ran, two copies" guard-win.txt || exit 1
+          # the shim expects the handler (shim.guard_row): a refused install fails the guard tests instead of skipping
+          export WABOROS_LOADER_LIB="$(pwd -W)/build/native-guard/Release" WABOROS_CLOADER_GUARD=1
+          WABOROS_JIT_REQUIRE=1 uv run pytest -q -rs -p no:faulthandler tests/cloader | tee pytest-g.txt
+          if grep -E "^SKIPPED.*(test_guard|test_waboros_run)\.py" pytest-g.txt | grep -v "signals: POSIX"; then exit 1; fi
+          A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
+          R=build/native-guard/Release/waboros_run.exe
+          for b in guard explicit; do
+            $R build/files/core.jit-$A-$b.wbo setup --wiring | tee c-$b.txt
+            uv run python tools/run_coremark_jit.py --check c-$b.txt
+          done
+          S5="$(cat tests/cloader/step5.txt)"
+          export WABOROS_JIT_WALK_CHECK=1
+          for b in guard explicit auto; do
+            WABOROS_JIT_BOUNDS=$b uv run python -m tests.spec.run --engine cloader-jit-$A --json c-$b.json $S5
+          done
+          for b in guard explicit; do
+            WABOROS_JIT_BOUNDS=$b WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine jit-$A --json py-$b.json $S5
+            uv run python tools/spec_diff.py py-$b.json c-$b.json
+            uv run python tools/spec_diff.py c-$b.json py-$b.json
+          done
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.

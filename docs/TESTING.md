@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-09
+updated: 2026-12-12
 ---
 
 # Testing
@@ -259,6 +259,20 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   after the C install (`WABOROS_E_GUARD` with Python's reason, the shim having declared the interpreter's
   image), `SIG_DFL` set in a host function (that call 13, the next `WABOROS_E_GUARD`), and foreign faults
   ending the process as without us.
+  S0017 step 8b (Windows x64 and ARM64, registered only in a build with `-DWABOROS_GUARD=ON`, OFF by default
+  there until CI shows item 3 in guard mode): ctest `loader_guard_win` (`native/tests/loader/test_guard_win.c`)
+  runs the vectored handler on hand-assembled guard code, each case in a child process (the program started
+  again with the case number): a trap (also on another thread); a fault point outside every reservation and
+  a fault in C code reaching a later vectored handler; a frame's `__except` (MSVC builds); a second copy of
+  the loader (the DLL through `LoadLibrary`) in both install orders; with nothing behind, a foreign fault, a
+  load that is not a fault point and a removed entry ending the child with 0xC0000005. ctest
+  `loader_link_guard` runs there too. `test_guard.py` on Windows: both handlers in both orders with nested
+  calls, faulthandler enabled after ours (it reports the fault in front of ours; the trap stays), and a
+  foreign fault reaching ctypes' own `__except` (`OSError`); its signal cases skip there. CI (`cloader`,
+  Windows rows) builds `build/native-guard` and points the shim and `test_waboros_run.py` at it with
+  `WABOROS_LOADER_LIB` (`waboros_run` is taken beside the shim's library); `WABOROS_CLOADER_GUARD=1` makes the
+  shim expect the handler (`guard_row`), so a missing one fails the guard tests under `WABOROS_JIT_REQUIRE=1`
+  instead of skipping them.
   `tests/jit/test_host_word.py` (D75): the word a host receives, per import (`call`,
   `call_indirect`, `return_call`), libcall and nested entry, on the machine's JIT and each
   development compiler of its architecture, in-process and through files; the Win64 bridges of the

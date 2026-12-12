@@ -21,14 +21,32 @@ void *os_reserve(uint64_t n);                 /* no access; NULL on failure */
 int os_commit(void *p, uint64_t n);           /* read-write; 0 on success */
 uint64_t os_thread_id(void);
 int os_stack_bounds(uint64_t *lo, uint64_t *hi); /* 0: unknown */
-/* the guard handler (S0017 "The guard handler"; Linux glibc x86-64 in step 4a, elsewhere these
- * refuse): install once per process, 0 on success; broken: 0 intact, else the reason in `why`;
- * add: kind 0 a code area {lo, hi, fault map of `count` u32 pairs}, kind 1 a reservation {lo, hi};
- * the slot, or -1 (out of memory); remove before the area is unmapped */
+/* the guard handler (S0017 "The guard handler"; Linux glibc x86-64 and aarch64 in os_posix.c, Windows
+ * x64 and ARM64 in os_windows.c (step 8b), elsewhere these refuse): install once per process, 0 on
+ * success; broken: 0 intact, else the reason in `why`. The registry (guard.c, shared): add: kind 0 a
+ * code area {lo, hi, fault map of `count` u32 pairs}, kind 1 a reservation {lo, hi}; the slot, or -1
+ * (out of memory); remove before the area is unmapped */
+#if defined(WABOROS_GUARD) && ((defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && defined(__GLIBC__)) || \
+                               (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__))))
+#define WABOROS_HANDLER 1 /* this build has the handler for this host */
+#endif
+/* the handler and what it calls: never ASan-instrumented (on Windows ASan's own vectored handler,
+ * behind ours, commits shadow memory on demand) */
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(__SANITIZE_ADDRESS__)
+#define WB_NO_ASAN __declspec(no_sanitize_address)
+#else
+#define WB_NO_ASAN
+#endif
+#else
+#define WB_NO_ASAN __attribute__((no_sanitize_address))
+#endif
 int os_guard_install(char *why, size_t n);
 int os_guard_broken(char *why, size_t n);
 int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map, uint64_t count);
 void os_guard_remove(uint32_t kind, int64_t slot);
+int guard_init(void);                             /* the registry's tables, under the process lock; -1: out of memory */
+uint64_t guard_claim(uint64_t pc, uint64_t addr); /* the resume address when ours, else 0 (no lock, no allocation) */
 
 /* ---------------------------------------------------------------- the runtime's entry (entry.c) */
 typedef struct {

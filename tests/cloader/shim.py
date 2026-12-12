@@ -248,8 +248,9 @@ def compile_thin(wasm: bytes, target: str) -> bytes:
 @contextlib.contextmanager
 def compile_mode() -> Iterator[None]:
     """The bounds mode for the Python compiler: as `WABOROS_JIT_BOUNDS` gives (B9). The one
-    exception is `auto` where this build of the C loader has no guard handler (Linux aarch64 by
-    default until its CI run is recorded, S0017 A8): there `auto` compiles explicit code, as `auto`
+    exception is `auto` where this build of the C loader has no guard handler (a build without
+    `WABOROS_GUARD`: Windows by default until step 8b's CI runs are recorded, S0017 Decision 12
+    (8); macOS until step 7): there `auto` compiles explicit code, as `auto`
     does on a row without a verified handler. `guard` stays guard and is refused at step 5. Not
     thread-safe: it sets the variable for the duration."""
     old = os.environ.get("WABOROS_JIT_BOUNDS")
@@ -269,14 +270,19 @@ def compile_mode() -> Iterator[None]:
 def guard_row() -> bool:
     """Is this a row where the C loader has a guard handler (S0017 "Rows": Linux glibc x86-64 since
     step 4a; aarch64 since step 6a, ON by default since CI showed item 3 in guard mode, A8)? There a
-    build without it is a failure under WABOROS_JIT_REQUIRE=1, not a skip."""
+    build without it is a failure under WABOROS_JIT_REQUIRE=1, not a skip. Windows x64 and ARM64
+    (step 8b) have the handler only in a `-DWABOROS_GUARD=ON` build until it is the default there:
+    `WABOROS_CLOADER_GUARD=1` says the library is such a build (CI's `build/native-guard`)."""
+    if os.environ.get("WABOROS_CLOADER_GUARD") == "1":
+        return True
     return MACHINE in (62, 183) and guard.host_row() == "linux-glibc"
 
 
 @functools.cache
 def guard_handler() -> bool:
     """Does this build of the C loader run guard files here? (S0017 "Rows": Linux glibc x86-64
-    from step 4a; aarch64 from step 6a, ON by default since A8.) Asked of the
+    from step 4a; aarch64 from step 6a, ON by default since A8; Windows x64 and ARM64 from step 8b
+    with `-DWABOROS_GUARD=ON`, OFF by default there.) Asked of the
     loader itself: the committed guard file of the host is refused at step 5 exactly where it has
     no handler (or the chain is already broken)."""
     f = ROOT / "tests" / "artifact" / "data" / f"v1-d75-host-{ARCH}-guard-thin.wbo"

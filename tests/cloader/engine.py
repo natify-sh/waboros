@@ -4,10 +4,11 @@ writes a fat file, the C loader loads, instantiates and calls it in-process thro
 (`shim.py`). `tests.spec.run` runs each `.wast` in its own child, so a C crash costs one file.
 
 The bounds mode is the one `WABOROS_JIT_BOUNDS` gives the Python compiler, as for the oracle (S0017
-B9; `shim.compile_mode`): the default `auto` gives guard code on Linux glibc x86-64 (and aarch64)
-and installs the Python runtime's fault handler too, so such a run has two handlers in the process;
-`guard` installs only the C loader's. Where the build has no handler (aarch64 by default until its
-CI run is recorded, S0017 A8), `auto` compiles explicit code, and `guard` is refused at step 5.
+B9; `shim.compile_mode`): the default `auto` gives guard code on Linux glibc x86-64 and aarch64
+(and on Windows x64 and ARM64 with a `-DWABOROS_GUARD=ON` build, step 8b) and installs the Python
+runtime's fault handler too, so such a run has two handlers in the process; `guard` installs only
+the C loader's. Where the build has no handler (Windows by default until step 8b's CI runs are
+recorded, S0017 Decision 12 (8)), `auto` compiles explicit code, and `guard` is refused at step 5.
 Imports are other instances' exports, resolved here by name from the runner's registry (`spectest`
 is its module, S0017 A1) and checked by the C loader; the spec suite has no host functions
 (`test_runtime.py` has them). References: null, the funcrefs

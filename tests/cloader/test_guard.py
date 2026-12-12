@@ -6,7 +6,10 @@ module's host function traps in a Python instance, and the reverse); faulthandle
 the C install breaks the chain (the shim declares the interpreter's image); `SIG_DFL` set inside a
 host function fails that call and the next; faults that are not ours end the process as without
 us. The C handler runs on Linux glibc x86-64 (step 4a) and, by default since A8,
-aarch64 (step 6a): elsewhere these skip."""
+aarch64 (step 6a); on Windows x64 and ARM64 (step 8b, a vectored handler) where built with
+WABOROS_GUARD: both install orders with nested calls, faulthandler enabled after ours (in front of
+it, reporting the guard fault, which is still a trap: Decision 12 (3)), a foreign fault reaching
+ctypes' own `__except`. Elsewhere these skip."""
 
 import os
 import subprocess
@@ -80,10 +83,14 @@ for name, other in (("python", "c"), ("c", "python"))[::int(sys.argv[1])]:
 for name, i in insts.items():
     print(name, i("f", 65536), i("f", 8), i("g", 65533, 65535), flush=True)
 from waboros.targets.jit.common import guard
-cur = guard._Sigaction()
-guard._handler["sigaction"](signal.SIGSEGV, None, ctypes.byref(cur))
-print("top", "python" if cur.handler == guard._handler["addr"] else "other")
+if sys.platform != "win32":  # no action to read on Windows: the vectored list is not visible
+    cur = guard._Sigaction()
+    guard._handler["sigaction"](signal.SIGSEGV, None, ctypes.byref(cur))
+    print("top", "python" if cur.handler == guard._handler["addr"] else "other")
 """
+WIN = sys.platform == "win32"
+posix = pytest.mark.skipif(WIN, reason="signals: POSIX (Windows: the cases below)")
+windows = pytest.mark.skipif(not WIN, reason="the vectored handler (S0017 step 8b)")
 
 
 def _child(body: str, *argv: str, faulthandler: bool = False) -> subprocess.CompletedProcess[str]:
@@ -110,11 +117,13 @@ def test_two_handlers_chain_in_either_order_with_nested_calls(order: int) -> Non
     assert p.returncode == 0, p
     lines = sorted(p.stdout.splitlines())
     want = ["inner MEMORY_OUT_OF_BOUNDS", "inner trap 2", "c trap 2 0 trap 2",
-            "python MEMORY_OUT_OF_BOUNDS 0 MEMORY_OUT_OF_BOUNDS",
-            "top " + ("other" if order == 1 else "python")]  # fmt: skip
+            "python MEMORY_OUT_OF_BOUNDS 0 MEMORY_OUT_OF_BOUNDS"]  # fmt: skip
+    if not WIN:
+        want.append("top " + ("other" if order == 1 else "python"))
     assert lines == sorted(want), p
 
 
+@posix
 def test_faulthandler_after_the_c_install_breaks_the_chain() -> None:
     body = ("i = c_loader(cb('c'))\nprint(i('f', 65536))\nfaulthandler.enable()\n"
             "print(i('f', 65536))\n")  # fmt: skip
@@ -126,6 +135,7 @@ def test_faulthandler_after_the_c_install_breaks_the_chain() -> None:
     assert second.endswith("(an interpreter's handler (faulthandler or signal) above ours)"), p
 
 
+@posix
 def test_sig_dfl_set_in_a_host_function_fails_that_call_and_the_next() -> None:
     body = ("i = c_loader(lambda a: [])\n"
             "HOOK = lambda: signal.signal(signal.SIGSEGV, signal.SIG_DFL)\n"
@@ -137,6 +147,7 @@ def test_sig_dfl_set_in_a_host_function_fails_that_call_and_the_next() -> None:
     assert after.startswith("error 17 the guard-page fault handler") and "SIG_DFL" in after, p
 
 
+@posix
 @pytest.mark.parametrize("fh", [False, True], ids=["plain", "faulthandler"])
 @pytest.mark.parametrize("fault", ["ctypes.string_at(16)", "os.kill(os.getpid(), signal.SIGSEGV)"])
 def test_a_foreign_fault_behaves_as_without_us(fault: str, fh: bool) -> None:
@@ -145,3 +156,28 @@ def test_a_foreign_fault_behaves_as_without_us(fault: str, fh: bool) -> None:
     assert p.returncode == -11 and p.stdout == "trap 2\n", p
     if fh:  # faulthandler, enabled before us, still reports the foreign fault
         assert "Segmentation fault" in p.stderr, p
+
+
+@windows
+def test_faulthandler_after_ours_reports_but_the_trap_stays() -> None:
+    body = ("i = c_loader(cb('c'))\nprint(i('f', 65536), flush=True)\nfaulthandler.enable()\n"
+            "print(i('f', 65536))\np = python(cb('python'))\nprint(p('f', 65536))\n"
+            "print(i('f', 65536))\n")  # fmt: skip
+    p = _child(body)
+    assert p.returncode == 0, p
+    assert p.stdout.splitlines() == ["trap 2", "trap 2", "MEMORY_OUT_OF_BOUNDS", "trap 2"], p
+    # faulthandler sits in front of ours and reports the guard fault (LESSONS 59)
+    assert "Windows fatal exception: access violation" in p.stderr, p
+
+
+@windows
+@pytest.mark.parametrize("fh", [False, True], ids=["plain", "faulthandler"])
+def test_a_foreign_fault_reaches_ctypes_except(fh: bool) -> None:
+    body = ("i = c_loader(cb('c'))\nprint(i('f', 65536), flush=True)\n"
+            "try:\n    ctypes.string_at(16)\nexcept OSError as e:\n    print(e)\n"
+            "print(i('f', 65536))\n")  # fmt: skip
+    p = _child(body, faulthandler=fh)
+    assert p.returncode == 0, p
+    first, foreign, last = p.stdout.splitlines()
+    assert first == last == "trap 2", p
+    assert foreign.startswith("exception: access violation reading"), p
