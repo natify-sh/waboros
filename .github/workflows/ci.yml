@@ -212,8 +212,7 @@ jobs:
       # to add_test of targets also when not cross-compiling, which registers bti_control): the
       # ping-pong of tail calls must pass, the control without the pad must die of SIGILL. S0017 step 6a:
       # the C loader's ctests too (its entry, the trampoline copies and module code on PROT_BTI pages;
-      # loader_entry's pad-less C entry must die of SIGILL); the handler named ON (OFF by default on
-      # aarch64 until arm64's guard run is recorded, S0017 A8)
+      # loader_entry's pad-less C entry must die of SIGILL); the handler ON by default (S0017 A8)
       - run: |
           cmake -S native -B build/native "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;max"
           cmake --build build/native
@@ -316,8 +315,8 @@ jobs:
           cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
           cmake --build build/native-nogc
           ctest --test-dir build/native-nogc --output-on-failure
-      # S0017 step 8a (Decision 12): the runtime on Windows x64 and ARM64 without the handler (step 8b): explicit
-      # files run, guard files are refused at check 5; parity with the Python loader through files on this runner.
+      # S0017 steps 8a and 8b (Decision 12): the runtime and the vectored handler on Windows x64 and ARM64; the three
+      # bounds modes, parity with the Python loader through files on this runner (guard and explicit).
       # pytest without faulthandler (Decision 12 (3)); the other GC builds first (test_gc_builds.py needs them)
       - if: runner.os == 'Windows'
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -334,49 +333,23 @@ jobs:
           set -o pipefail
           uv run python tests/spec/fetch.py
           ctest --test-dir build/native -C Release -N | tee ctest-n.txt
-          grep -qw loader_entry ctest-n.txt || exit 1
-          grep -qw loader_link ctest-n.txt || exit 1
+          for t in loader_entry loader_link loader_guard_win loader_link_guard; do grep -qw $t ctest-n.txt || exit 1; done
+          # S0017 step 8b: the vectored handler (WABOROS_GUARD ON by default since run 48989061643, Decision 12 (8))
+          ctest --test-dir build/native -C Release -R loader_guard_win -V | tee guard-win.txt
+          grep -q "cases 0-9 ran, two copies" guard-win.txt || exit 1
           cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
           cmake --build build/native-nogc --config Release
           uv run python -m tests.cloader.collector build/collector.wbo
           cmake -S native -B build/native-cwbo -DWABOROS_COLLECTOR_WBO="$(pwd -W)/build/collector.wbo" -DWABOROS_SLJIT=OFF
           cmake --build build/native-cwbo --config Release
-          WABOROS_JIT_REQUIRE=1 uv run pytest -q -p no:faulthandler tests/cloader
+          # the shim expects the handler here (shim.guard_row): a refused install fails the guard tests, not skips them
+          WABOROS_JIT_REQUIRE=1 uv run pytest -q -rs -p no:faulthandler tests/cloader | tee pytest-n.txt
+          if grep -E "^SKIPPED.*(test_guard|test_waboros_run)\.py" pytest-n.txt | grep -v "signals: POSIX"; then exit 1; fi
           A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
           M=$(uv run python -c "import platform; print(platform.machine())"); echo "python machine: $M"
           [ "$M" = "$RUNNER_ARCH" ] || [ "$M" = AMD64 -a "$RUNNER_ARCH" = X64 ] || { echo "python is not native: $M on $RUNNER_ARCH" >&2; exit 1; }
           R=build/native/Release/waboros_run.exe
           uv run python -m tests.cloader.make_files build/files
-          $R build/files/core.jit-$A-explicit.wbo setup --wiring | tee c-explicit.txt
-          uv run python tools/run_coremark_jit.py --check c-explicit.txt
-          $R --check build/files/core.jit-$A-guard.wbo | tee c-guard.txt  # --check exits 0 on a refusal
-          grep -q "refused check=5" c-guard.txt
-          export WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_WALK_CHECK=1 S5="$(cat tests/cloader/step5.txt)"
-          WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine jit-$A --json py.json $S5
-          uv run python -m tests.spec.run --engine cloader-jit-$A --json c.json $S5
-          uv run python tools/spec_diff.py py.json c.json
-          uv run python tools/spec_diff.py c.json py.json
-          WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 uv run python -m tests.spec.run --engine cloader-jit-$A \
-            $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
-      # S0017 step 8b: the vectored handler in a second build with -DWABOROS_GUARD=ON (OFF by default on Windows until
-      # this step passes on both rows, Decision 12 (8)); the shim and waboros_run from that build (WABOROS_LOADER_LIB)
-      - if: runner.os == 'Windows'
-        run: |
-          set -o pipefail
-          cmake -S native -B build/native-guard -DWABOROS_GUARD=ON -DWABOROS_SLJIT=OFF
-          cmake --build build/native-guard --config Release
-          ctest --test-dir build/native-guard -C Release --output-on-failure
-          ctest --test-dir build/native-guard -C Release -N | tee ctest-g.txt
-          grep -qw loader_guard_win ctest-g.txt || exit 1
-          grep -qw loader_link_guard ctest-g.txt || exit 1
-          ctest --test-dir build/native-guard -C Release -R loader_guard_win -V | tee guard-win.txt
-          grep -q "cases 0-9 ran, two copies" guard-win.txt || exit 1
-          # the shim expects the handler (shim.guard_row): a refused install fails the guard tests instead of skipping
-          export WABOROS_LOADER_LIB="$(pwd -W)/build/native-guard/Release" WABOROS_CLOADER_GUARD=1
-          WABOROS_JIT_REQUIRE=1 uv run pytest -q -rs -p no:faulthandler tests/cloader | tee pytest-g.txt
-          if grep -E "^SKIPPED.*(test_guard|test_waboros_run)\.py" pytest-g.txt | grep -v "signals: POSIX"; then exit 1; fi
-          A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
-          R=build/native-guard/Release/waboros_run.exe
           for b in guard explicit; do
             $R build/files/core.jit-$A-$b.wbo setup --wiring | tee c-$b.txt
             uv run python tools/run_coremark_jit.py --check c-$b.txt
@@ -391,6 +364,8 @@ jobs:
             uv run python tools/spec_diff.py py-$b.json c-$b.json
             uv run python tools/spec_diff.py c-$b.json py-$b.json
           done
+          WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 \
+            uv run python -m tests.spec.run --engine cloader-jit-$A $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.

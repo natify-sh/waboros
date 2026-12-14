@@ -6,9 +6,9 @@ module's host function traps in a Python instance, and the reverse); faulthandle
 the C install breaks the chain (the shim declares the interpreter's image); `SIG_DFL` set inside a
 host function fails that call and the next; faults that are not ours end the process as without
 us. The C handler runs on Linux glibc x86-64 (step 4a) and, by default since A8,
-aarch64 (step 6a); on Windows x64 and ARM64 (step 8b, a vectored handler) where built with
-WABOROS_GUARD: both install orders with nested calls, faulthandler enabled after ours (in front of
-it, reporting the guard fault, which is still a trap: Decision 12 (3)), a foreign fault reaching
+aarch64 (step 6a); on Windows x64 and ARM64 (step 8b, a vectored handler; by default since
+Decision 12 (8)): both install orders with nested calls, faulthandler enabled after ours (in front
+of it, reporting the guard fault, which is still a trap: Decision 12 (3)), a foreign fault reaching
 ctypes' own `__except`. Elsewhere these skip."""
 
 import os

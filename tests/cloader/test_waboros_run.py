@@ -19,7 +19,7 @@ from waboros.runtime.store import StoreState
 from waboros.targets import base
 from waboros.targets.jit.common import artifact as A
 
-# beside the shim's library (WABOROS_LOADER_LIB: CI's Windows guard build, S0017 step 8b)
+# beside the shim's library (WABOROS_LOADER_LIB, else build/native)
 _DIR = shim.LIB.parent if shim.LIB else ROOT / "build" / "native"
 RUN = shim.built(_DIR, "waboros_run" + shim.EXE)
 DATA = ROOT / "tests" / "artifact" / "data"

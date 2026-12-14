@@ -178,11 +178,11 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   loader through files empty both ways. `test_runtime.py`'s D71 test loads a thin file re-labelled with
   another compiler version (E1) beside the original: the instances' `HOST_BRIDGE` (context word 8, read
   with `waboros_debug`'s `host_bridge`) differ, and calls through a funcref table cross both ways.
-  S0017 step 8a (Windows x64 and ARM64, no handler yet): `cloader` on `windows-latest` and `windows-11-arm`
+  S0017 step 8a (Windows x64 and ARM64): `cloader` on `windows-latest` and `windows-11-arm`
   lists `loader_entry` and `loader_link` in ctest, runs `tests/cloader` (`WABOROS_JIT_REQUIRE=1`, `-p
   no:faulthandler`; the shim finds `build/native/Release/waboros_loader_shared.dll` by its PE machine),
-  CoreMark explicit through `waboros_run` with `--check`, the guard CoreMark file refused at check 5, and
-  `step5.txt` on `cloader-jit-<arch>` (explicit, walk check; `gc/` and `exceptions/` also under stress and
+  CoreMark guard and explicit through `waboros_run` with `--check` (step 8b), and
+  `step5.txt` on `cloader-jit-<arch>` (guard, explicit and `auto`, walk check; `gc/` and `exceptions/` also under stress and
   poison) with `spec_diff` empty both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` on the
   same runner (Decision 12 (10): parity, not Linux's counts). Locally the Windows sources are only compiled
   (mingw-w64 x64 linked, `clang --target=aarch64-w64-mingw32`): wine does not start here.
@@ -259,8 +259,8 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   after the C install (`WABOROS_E_GUARD` with Python's reason, the shim having declared the interpreter's
   image), `SIG_DFL` set in a host function (that call 13, the next `WABOROS_E_GUARD`), and foreign faults
   ending the process as without us.
-  S0017 step 8b (Windows x64 and ARM64, registered only in a build with `-DWABOROS_GUARD=ON`, OFF by default
-  there until CI shows item 3 in guard mode): ctest `loader_guard_win` (`native/tests/loader/test_guard_win.c`)
+  S0017 step 8b (Windows x64 and ARM64; `WABOROS_GUARD` ON by default there since CI run 48989061643,
+  Decision 12 (8)): ctest `loader_guard_win` (`native/tests/loader/test_guard_win.c`)
   runs the vectored handler on hand-assembled guard code, each case in a child process (the program started
   again with the case number): a trap (also on another thread); a fault point outside every reservation and
   a fault in C code reaching a later vectored handler; a frame's `__except` (MSVC builds); a second copy of
@@ -269,10 +269,9 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   `loader_link_guard` runs there too. `test_guard.py` on Windows: both handlers in both orders with nested
   calls, faulthandler enabled after ours (it reports the fault in front of ours; the trap stays), and a
   foreign fault reaching ctypes' own `__except` (`OSError`); its signal cases skip there. CI (`cloader`,
-  Windows rows) builds `build/native-guard` and points the shim and `test_waboros_run.py` at it with
-  `WABOROS_LOADER_LIB` (`waboros_run` is taken beside the shim's library); `WABOROS_CLOADER_GUARD=1` makes the
-  shim expect the handler (`guard_row`), so a missing one fails the guard tests under `WABOROS_JIT_REQUIRE=1`
-  instead of skipping them.
+  Windows rows) runs them on `build/native`; the shim expects the handler on Windows (`guard_row`), so a
+  missing one fails the guard tests under `WABOROS_JIT_REQUIRE=1` instead of skipping them, and the step fails
+  on any of their skips but the POSIX-only ones.
   `tests/jit/test_host_word.py` (D75): the word a host receives, per import (`call`,
   `call_indirect`, `return_call`), libcall and nested entry, on the machine's JIT and each
   development compiler of its architecture, in-process and through files; the Win64 bridges of the

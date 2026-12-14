@@ -21,8 +21,8 @@ fails on any file outside its class:
 Every file runs in a fresh engine that already holds the unmutated file of its compiler string, once
 with the test compiler and once without. Every family runs in both bounds modes (`mode`); guard
 files are skipped only where the C loader has no fault handler (`shim.guard_handler()`: Linux glibc
-x86-64 has one since step 4a; aarch64 from step 6), so there the guard mode is skipped and the
-committed guard files are not compared. Seeds for the
+x86-64 has one since step 4a; aarch64 from step 6; Windows x64 and ARM64 from step 8b), so
+there the guard mode is skipped and the committed guard files are not compared. Seeds for the
 fuzzer go to `WABOROS_CLOADER_SEEDS` (default `build/cloader-seeds`): the first 3 files of each
 (family, class, step, section), and every whole-file case."""
 

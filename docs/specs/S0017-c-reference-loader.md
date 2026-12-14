@@ -162,7 +162,8 @@ and the fault handler. The first row is Linux glibc x86-64.
 * **Where the handler code exists** (B8): in step 4 only under `__linux__ && __x86_64__ &&
   __GLIBC__`; aarch64 joins in step 6, macOS in step 7, Windows in step 8, Linux musl and Android
   in step 9, each when item 3 in guard mode passes in CI on that row. `WABOROS_GUARD` defaults to
-  ON on Linux x86-64. Elsewhere it has no effect yet, and guard files are refused at step 5
+  ON on Linux glibc x86-64 and aarch64 (A8) and on Windows x64 and ARM64 (Decision 12 (8)).
+  Elsewhere it has no effect yet, and guard files are refused at step 5
   while explicit files run.
 * **Linux glibc aarch64** (A8, step 6a): the handler's code exists under `__linux__ &&
   (__x86_64__ || __aarch64__) && __GLIBC__` from step 6a, and ctest and the guard-mode runs
@@ -174,6 +175,11 @@ and the fault handler. The first row is Linux glibc x86-64.
   (`tests/cloader/engine.py`), while `WABOROS_JIT_BOUNDS=guard` still fails at step 5. The same
   gate (`__aarch64__ && __linux__`) also builds the code on Linux musl aarch64 and Android arm64.
   Those are step 9's rows and are untested now.
+* **Windows x64 and ARM64** (step 8b, Decision 12 (8)): the vectored handler's code exists under
+  `_WIN32` on both architectures from step 8b; `WABOROS_GUARD` stayed OFF by default there until CI
+  job `cloader` had passed item 3 in guard mode on both Windows rows (run 48989061643, head 711aa7c),
+  then a separate commit turned it ON and added Windows to `shim.guard_row()`. CI's Windows step runs
+  the default build since then (no second `-DWABOROS_GUARD=ON` build).
 * The DECISIONS.md record that D47 (d) asks for ("the decision record says so") is D76, written at
   approval.
 * **Linux musl** comes under **exception (c)**: it reuses `os_posix.c` with no line of its own
@@ -2196,3 +2202,11 @@ When approved and implemented:
   `step5.txt` run of the step (the three bounds modes with the walk check) pass 64 229, fail 0, skip 1 233,
   `spec_diff` empty both ways in guard and explicit. The 8a step on the same run unchanged (guard file refused at
   check 5). Next: the commit turning `WABOROS_GUARD` ON on Windows (Decision 12 (8)).
+* 2026-12-14: `WABOROS_GUARD` ON by default on Windows x64 and ARM64 (Decision 12 (8); evidence: run
+  48989061643, step 8b's acceptance above). `shim.guard_row()` is true on `win32` (x86-64, aarch64), so a build
+  without the handler fails the guard tests under `WABOROS_JIT_REQUIRE=1`; `WABOROS_CLOADER_GUARD` is gone. CI's
+  Windows step is one build, `build/native`: ctest with `loader_guard_win` and `loader_link_guard` listed and
+  "cases 0-9 ran, two copies", `pytest tests/cloader` failing on any guard skip but the POSIX-only ones, CoreMark
+  guard and explicit `--check`, `step5.txt` in the three bounds modes with the walk check, `spec_diff` both ways
+  in guard and explicit, `gc/` and `exceptions/` under stress and poison (explicit). The check that a build
+  without the handler refuses the guard file at check 5 is dropped on Windows, as on Linux. Next: 8c.
