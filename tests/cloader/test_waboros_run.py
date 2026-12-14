@@ -2,7 +2,8 @@
 """S0017 item 5 on the host's architecture, through `waboros_run` (step 6b, A1-A3): the committed
 `small` files' exports with the collector file, the files of `make_files.py` against the Python
 loader on the same files (the small module's exports, the trap code of every export of
-`traps.wat`), and `--guard` on an explicit file."""
+`traps.wat`), and `--guard` on an explicit file; on Windows x64, the traps under forced CET shadow
+stacks (step 8c)."""
 
 import os
 import subprocess
@@ -113,6 +114,41 @@ def test_every_trap_has_the_python_code(files: Path, bounds: str) -> None:
         assert run(f, name, "--expect-trap", code).returncode == 0, line
         assert run(f, name, "--expect-trap", int(code) + 1).returncode == 1, line
         assert run(f, name).returncode == 1, line
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or shim.HOST != "jit-x86_64", reason="CET shadow stacks: Windows x64"
+)
+@pytest.mark.parametrize("dynamic", ["system", "in-process"])
+def test_guard_traps_under_forced_cet_shadow_stacks(
+    files: Path, dynamic: str, tmp_path: Path
+) -> None:
+    """S0017 step 8c: every trap of `traps.wat` in guard mode through `waboros_run` (CETCOMPAT, and
+    a native image, so the policy reaches the process that runs the code) started with user shadow
+    stacks forced on in strict mode and context-IP validation on (`tests.jit.cet.forced_cet`, as
+    test_guard.py's Python version). Never 0xC0000409: either every trap passes (the resume
+    addresses registered as EH continuation targets), or, where the policy the loader read says
+    CetDynamicApisOutOfProcOnly (the system set it in CI run 41633456821), the file is refused at
+    check 5 with the Python runtime's reason. "in-process" allows the dynamic CET APIs: traps."""
+    from tests.jit.cet import forced_cet
+
+    need_guard("guard")
+    f = wbo(files, "traps", "guard")
+    for line in f.with_suffix(".expect").read_text().split("\n")[:-1]:
+        name, code = line.split()
+        log = tmp_path / f"{name}.txt"
+        status, flags = forced_cet(
+            [str(RUN), str(f), name, "--expect-trap", code], dynamic, ROOT, log
+        )
+        text = log.read_text(errors="replace")
+        assert flags != -1 and flags & 5 == 5, f"policy not applied: {flags}"  # enabled, IP check
+        assert status != 0xC0000409, (line, text)
+        if "check=5" in text:  # refused: the loader's own reading of the policy says out of process
+            read = int(text.split("shadow-stack policy ")[1].split(";")[0], 16)
+            assert dynamic == "system" and read & 0x100 and "cannot register it" in text, text
+            assert status == 1, (hex(status), text)
+            return
+        assert status == 0, (line, hex(status), text)
 
 
 def test_guard_needs_a_guard_file(files: Path) -> None:

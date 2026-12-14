@@ -25,7 +25,8 @@ int os_stack_bounds(uint64_t *lo, uint64_t *hi); /* 0: unknown */
  * x64 and ARM64 in os_windows.c (step 8b), elsewhere these refuse): install once per process, 0 on
  * success; broken: 0 intact, else the reason in `why`. The registry (guard.c, shared): add: kind 0 a
  * code area {lo, hi, fault map of `count` u32 pairs}, kind 1 a reservation {lo, hi}; the slot, or -1
- * (out of memory); remove before the area is unmapped */
+ * (out of memory) or -2 (Windows x64: the resume addresses refused as CET continuation targets, step
+ * 8c); remove before the area is unmapped */
 #if defined(WABOROS_GUARD) && ((defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && defined(__GLIBC__)) || \
                                (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__))))
 #define WABOROS_HANDLER 1 /* this build has the handler for this host */
@@ -47,6 +48,12 @@ int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map
 void os_guard_remove(uint32_t kind, int64_t slot);
 int guard_init(void);                             /* the registry's tables, under the process lock; -1: out of memory */
 uint64_t guard_claim(uint64_t pc, uint64_t addr); /* the resume address when ours, else 0 (no lock, no allocation) */
+#if defined(WABOROS_HANDLER) && defined(_WIN32)
+/* os_windows.c (step 8c): add (1) or remove (0) a code area's resume addresses as EH continuation
+ * targets where user shadow stacks validate them, under the process lock; 0, -1 out of memory, -2
+ * refused (an add is rolled back) */
+int os_eh_targets(uint64_t lo, const uint8_t *map, uint64_t count, int add);
+#endif
 
 /* ---------------------------------------------------------------- the runtime's entry (entry.c) */
 typedef struct {

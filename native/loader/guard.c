@@ -95,11 +95,19 @@ int guard_init(void) {
 	return (!tables[0] && !tbl_new(0, 16)) || (!tables[1] && !tbl_new(1, 16)) ? -1 : 0;
 }
 
-/* S0017 step 8c puts the CET continuation targets of a code area (Windows x64) beside the add and the
- * removal of kind 0 */
+#ifndef _WIN32
+static int os_eh_targets(uint64_t lo, const uint8_t *map, uint64_t count, int add) { /* no CET targets here */
+	(void)lo, (void)map, (void)count, (void)add;
+	return 0;
+}
+#endif
+
+/* A code area's CET continuation targets (S0017 step 8c, Windows x64; a no-op elsewhere) are added
+ * before its entry and removed after it, as common/guard.py `add_code`/`_forget_code` */
 int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map, uint64_t count) {
 	Tbl *t;
 	uint64_t i, cap, *e;
+	int r;
 	os_lock(NULL);
 	t = tables[kind];
 	cap = t ? t->w[0] : 0;
@@ -107,6 +115,10 @@ int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map
 	if (i == cap && !(t = tbl_new(kind, cap ? 2 * cap : 16))) {
 		os_unlock(NULL);
 		return -1;
+	}
+	if (kind == 0 && (r = os_eh_targets(lo, map, count, 1)) != 0) { /* rolled back by it; nothing added here */
+		os_unlock(NULL);
+		return r;
 	}
 	e = t->w + 1 + WIDTH[kind] * i;
 	ST(&e[0], lo);
@@ -122,7 +134,12 @@ int64_t os_guard_add(uint32_t kind, uint64_t lo, uint64_t hi, const uint8_t *map
 void os_guard_remove(uint32_t kind, int64_t slot) {
 	Tbl *t;
 	uint32_t k;
+	uint64_t lo = 0, map = 0, count = 0;
 	os_lock(NULL);
+	if (kind == 0 && tables[0] && (uint64_t)slot < tables[0]->w[0]) { /* the newest copy holds the entry */
+		const uint64_t *e = tables[0]->w + 1 + 4 * (uint64_t)slot;
+		lo = e[0], map = e[2], count = e[3];
+	}
 	for (t = tables[kind]; t; t = t->older) /* every copy: a handler may be reading an older one */
 		if ((uint64_t)slot < t->w[0]) {
 			uint64_t *e = t->w + 1 + WIDTH[kind] * (uint64_t)slot;
@@ -139,6 +156,8 @@ void os_guard_remove(uint32_t kind, int64_t slot) {
 	 * stop a handler that has already loaded hi; such a handler compares numbers only and reads map
 	 * from bytes that are still alive */
 	FENCE();
+	if (lo) /* before the caller unmaps the area; a failure only leaves stale targets behind */
+		(void)os_eh_targets(lo, (const uint8_t *)(uintptr_t)map, count, 0);
 	os_unlock(NULL);
 }
 #else

@@ -1,8 +1,8 @@
 /* The platform layer on Windows x64 and ARM64 (S0017 Decision 12, step 8a): memory with W^X,
  * reservations, locks, the thread id and the stack bounds, after execmem.py's Windows branch and
  * instance.py `_stack_bounds` (the oracle); the vectored fault handler (step 8b, WABOROS_GUARD), whose
- * registry is guard.c's. Built without WABOROS_GUARD, guard files are refused at step 5 and explicit
- * files run, as os_posix.c without it. */
+ * registry is guard.c's, with its CET continuation targets on x64 (step 8c). Built without
+ * WABOROS_GUARD, guard files are refused at step 5 and explicit files run, as os_posix.c without it. */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -140,6 +140,86 @@ static void say(char *why, size_t n, const char *s) {
 	if (why && n) snprintf(why, n, "%s", s);
 }
 
+/* CET continuation targets (S0017 step 8c). Under user shadow stacks with context-IP validation, the
+ * Rip the handler writes must be a registered EH continuation target, or continuing ends the process
+ * with 0xC0000409 (LESSONS 61). The policy is common/guard.py `_eh_policy`'s, read once at install,
+ * and the calls are `_eh_targets`'. The SDK's names (winnt.h, Windows SDK 10.0.19041; mingw-w64 has
+ * none) are mirrored under our own names, so no header needs them. */
+typedef struct {
+	ULONG_PTR addr, flags; /* PROCESS_DYNAMIC_EH_CONTINUATION_TARGET {TargetAddress, Flags} */
+} EhTarget;
+#define EH_ADD 1u       /* DYNAMIC_EH_CONTINUATION_TARGET_ADD (0: remove) */
+#define EH_PROCESSED 2u /* DYNAMIC_EH_CONTINUATION_TARGET_PROCESSED, set by the call */
+typedef BOOL(WINAPI *EhSet)(HANDLE, USHORT, EhTarget *); /* SetProcessDynamicEHContinuationTargets */
+static EhSet eh_set; /* under the process lock; NULL: nothing to register (always on ARM64: no CET) */
+
+static int eh_cmp(const void *a, const void *b) {
+	ULONG_PTR x = ((const EhTarget *)a)->addr, y = ((const EhTarget *)b)->addr;
+	return x < y ? -1 : x > y;
+}
+
+/* t[0, n) in calls of at most 65 535 (a USHORT count); 0 when every entry came back PROCESSED */
+static int eh_pass(EhTarget *t, uint64_t n, ULONG_PTR flags) {
+	uint64_t at, i;
+	for (at = 0; at < n; at += 0xFFFF) {
+		USHORT k = (USHORT)(n - at < 0xFFFF ? n - at : 0xFFFF);
+		BOOL ok;
+		for (i = 0; i < k; i++) t[at + i].flags = flags;
+		ok = eh_set(GetCurrentProcess(), k, t + at);
+		for (i = 0; i < k; i++)
+			if (!(t[at + i].flags & EH_PROCESSED)) ok = FALSE;
+		if (!ok) return -1;
+	}
+	return 0;
+}
+
+int os_eh_targets(uint64_t lo, const uint8_t *map, uint64_t count, int add) {
+	EhTarget *t;
+	uint64_t i, n = 0, m = 0;
+	int r = 0;
+	if (!eh_set || !count) return 0;
+	if (count > (uint64_t)(SIZE_MAX / sizeof *t) || !(t = (EhTarget *)calloc((size_t)count, sizeof *t))) return -1;
+	for (i = 0; i < count; i++) { /* the resume offset: the second u32 of each pair */
+		const uint8_t *p = map + 8 * i + 4;
+		t[i].addr = (ULONG_PTR)(lo + ((uint64_t)p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[2] << 16 | (uint64_t)p[3] << 24));
+	}
+	qsort(t, (size_t)count, sizeof *t, eh_cmp);
+	for (i = 0; i < count; i++) /* each address once */
+		if (!n || t[i].addr != t[n - 1].addr) t[n++].addr = t[i].addr;
+	if (eh_pass(t, n, add ? EH_ADD : 0)) {
+		r = -2;
+		for (i = 0; add && i < n; i++) /* nothing stays registered for code that will not run */
+			if (t[i].flags & EH_PROCESSED) t[m++].addr = t[i].addr;
+		if (m) (void)eh_pass(t, m, 0);
+	}
+	free(t);
+	return r;
+}
+
+#if defined(_M_X64) || defined(__x86_64__)
+/* `_eh_policy`: PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY (winnt.h) bit 0 EnableUserShadowStack,
+ * bit 2 SetContextIpValidation, bit 8 CetDynamicApisOutOfProcOnly. 0: nothing validated (eh_set
+ * stays NULL) or the setter found; -1 with the reason where registration is impossible */
+static int eh_policy(char *why, size_t n) {
+	DWORD f = 0;
+	HMODULE k;
+	FARPROC p = NULL;
+	/* ProcessUserShadowStackPolicy is 15 (winnt.h); FALSE before Windows 10 2004: nothing validated */
+	if (!GetProcessMitigationPolicy(GetCurrentProcess(), (PROCESS_MITIGATION_POLICY)15, &f, sizeof f)) f = 0;
+	if (!(f & 1) || !(f & 4)) return 0;
+	if ((k = GetModuleHandleW(L"kernelbase.dll")) != NULL) p = GetProcAddress(k, "SetProcessDynamicEHContinuationTargets");
+	if (!p && (k = GetModuleHandleW(L"kernel32.dll")) != NULL) p = GetProcAddress(k, "SetProcessDynamicEHContinuationTargets");
+	if ((f & 0x100) || !p) {
+		if (why && n)
+			snprintf(why, n, "user shadow stacks validate the resume address and this process cannot register it (shadow-stack policy 0x%lx; S0006)",
+			         (unsigned long)f);
+		return -1;
+	}
+	eh_set = (EhSet)(void (*)(void))p;
+	return 0;
+}
+#endif
+
 int os_guard_install(char *why, size_t n) {
 	int r = 0;
 	os_lock(NULL);
@@ -148,6 +228,10 @@ int os_guard_install(char *why, size_t n) {
 		if (guard_init()) {
 			say(why, n, "out of memory (the guard registry)");
 			r = -1;
+#if defined(_M_X64) || defined(__x86_64__)
+		} else if (eh_policy(why, n)) { /* refused at load check 5 with its reason */
+			r = -1;
+#endif
 		} else if (!(h = AddVectoredExceptionHandler(1, handler))) {
 			say(why, n, "AddVectoredExceptionHandler failed");
 			r = -1;

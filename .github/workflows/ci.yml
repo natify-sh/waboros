@@ -342,9 +342,18 @@ jobs:
           uv run python -m tests.cloader.collector build/collector.wbo
           cmake -S native -B build/native-cwbo -DWABOROS_COLLECTOR_WBO="$(pwd -W)/build/collector.wbo" -DWABOROS_SLJIT=OFF
           cmake --build build/native-cwbo --config Release
+          # S0017 step 8c: waboros_run is /CETCOMPAT on x64; it runs the guard traps (test_waboros_run.py, also under
+          # forced CET shadow stacks, whose skip fails here on x64) and CoreMark guard below
+          if [ "$RUNNER_ARCH" = X64 ]; then
+            D=$(cygpath -u "$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
+              -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' | head -1 | tr -d '\r')")
+            "$D" /headers build/native/Release/waboros_run.exe | tee dumpbin.txt
+            grep -q "CET compatible" dumpbin.txt || exit 1
+          fi
           # the shim expects the handler here (shim.guard_row): a refused install fails the guard tests, not skips them
           WABOROS_JIT_REQUIRE=1 uv run pytest -q -rs -p no:faulthandler tests/cloader | tee pytest-n.txt
-          if grep -E "^SKIPPED.*(test_guard|test_waboros_run)\.py" pytest-n.txt | grep -v "signals: POSIX"; then exit 1; fi
+          if grep -E "^SKIPPED.*(test_guard|test_waboros_run)\.py" pytest-n.txt | grep -v "signals: POSIX" |
+            grep -v "CET shadow stacks: Windows x64"; then exit 1; fi
           A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
           M=$(uv run python -c "import platform; print(platform.machine())"); echo "python machine: $M"
           [ "$M" = "$RUNNER_ARCH" ] || [ "$M" = AMD64 -a "$RUNNER_ARCH" = X64 ] || { echo "python is not native: $M on $RUNNER_ARCH" >&2; exit 1; }

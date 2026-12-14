@@ -272,6 +272,16 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   Windows rows) runs them on `build/native`; the shim expects the handler on Windows (`guard_row`), so a
   missing one fails the guard tests under `WABOROS_JIT_REQUIRE=1` instead of skipping them, and the step fails
   on any of their skips but the POSIX-only ones.
+  S0017 step 8c (Windows x64, CET): `waboros_run` is linked `/CETCOMPAT` (MSVC x64), and CI checks
+  `dumpbin /headers` for "CET compatible" before `tests/cloader` and CoreMark guard run it.
+  `test_waboros_run.py::test_guard_traps_under_forced_cet_shadow_stacks` starts it on every trap of
+  `traps.wat` in guard mode with user shadow stacks forced on (strict, context-IP validation), through
+  `tests/jit/cet.py`, the launch `test_guard.py`'s Python version uses too, which reads the child's
+  policy while it is suspended: with the dynamic CET APIs allowed in process every trap passes; as the
+  system sets them, either every trap passes or, where the policy the loader read says
+  CetDynamicApisOutOfProcOnly, the file is refused at check 5 with the Python runtime's reason; never
+  0xC0000409. It skips only on another row or where `IsUserCetAvailableInEnvironment` says no; CI fails on
+  such a skip on x64.
   `tests/jit/test_host_word.py` (D75): the word a host receives, per import (`call`,
   `call_indirect`, `return_call`), libcall and nested entry, on the machine's JIT and each
   development compiler of its architecture, in-process and through files; the Win64 bridges of the

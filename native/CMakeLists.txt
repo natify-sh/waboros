@@ -104,6 +104,10 @@ if(WABOROS_LOADER)
   target_link_libraries(waboros_run PRIVATE waboros_loader)
   waboros_c99(waboros_run)
   target_compile_options(waboros_run PRIVATE ${_warn})
+  if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    # S0017 step 8c: user shadow stacks; the guard handler's resume addresses are CET continuation targets
+    target_link_options(waboros_run PRIVATE /CETCOMPAT)
+  endif()
   if(WABOROS_FUZZ)  # item 9 (A7): CMAKE_C_FLAGS has -fsanitize=fuzzer-no-link,...; libFuzzer's main is linked here alone
     add_executable(waboros_fuzz_read tests/loader/fuzz_read.c)
     target_link_libraries(waboros_fuzz_read PRIVATE waboros_loader)

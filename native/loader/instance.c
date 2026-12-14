@@ -1185,7 +1185,7 @@ int waboros_inst_make(waboros_store *s, waboros_module *m, const waboros_extern 
 	waboros_instance *in;
 	uint32_t i, nwide = 0, words;
 	uint64_t w_tab, w_glob, w_imp, w_lib, w_sig, w_rec, w_tag, w_svc, w_rtt, w_sub, w_end;
-	int took, code;
+	int took, code, cet = 0;
 	*out = NULL;
 	if (!waboros_runtime_get()) return fail(e, WABOROS_E_INTERNAL, "no runtime entry for this host (S0017 steps 6-8)");
 	if (!claim(s, &took)) return fail(e, WABOROS_E_THREAD, "a store is used from one thread only");
@@ -1245,8 +1245,10 @@ int waboros_inst_make(waboros_store *s, waboros_module *m, const waboros_extern 
 		if (slot < 0) {
 			os_unmap(m->code, m->code_mapped);
 			m->code = NULL;
+			cet = slot == -2; /* Decision 12 (5): its own error, not "out of memory" */
+		} else {
+			m->gslot = slot + 1;
 		}
-		m->gslot = slot + 1;
 	}
 	m->users++;
 	code = !m->code;
@@ -1275,7 +1277,7 @@ int waboros_inst_make(waboros_store *s, waboros_module *m, const waboros_extern 
 		os_unlock(s->lock);
 		inst_free(in);
 		release(s, took);
-		return fail(e, WABOROS_E_RESOURCE, "out of memory");
+		return fail(e, WABOROS_E_RESOURCE, cet ? "SetProcessDynamicEHContinuationTargets refused the resume addresses" : "out of memory");
 	}
 	code = instantiate(s, m, in, imports, hidden, e);
 	if (code && hidden) { /* not in the array: out of the heap's users, then freed */

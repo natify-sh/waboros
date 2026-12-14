@@ -1106,8 +1106,8 @@ def test_guard_traps_under_forced_cet_shadow_stacks(dynamic: str, tmp_path: Path
     """S0006 step 4, the EH-continuation question. python.exe is not CETCOMPAT (python.org 3.13.9
     and 3.14.0, uv's 3.13.18: no IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT, no /guard:cf), so user
     shadow stacks are off by default. This child is created with them on in strict mode and with
-    context-IP validation always on (PROCESS_CREATION_MITIGATION_POLICY2_*, winbase.h): if
-    Windows refused the resume address the handler writes into the context, the child would die
+    context-IP validation always on (`tests.jit.cet.forced_cet`, shared with the C loader's test):
+    if Windows refused the resume address the handler writes into the context, the child would die
     instead of printing two traps. The child is the base interpreter (`sys._base_executable`): a
     venv's python.exe is a launcher that starts the real one as a second process, which would not
     inherit the policy. Skips only where the machine has no user CET
@@ -1118,56 +1118,18 @@ def test_guard_traps_under_forced_cet_shadow_stacks(dynamic: str, tmp_path: Path
     (..._CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF): registration works, two traps; "system"
     leaves that to the system (it was on in that run, policy 0x115): guard mode must be refused
     with an error there, never crash."""
-    import ctypes as C
     import site
-    import subprocess as sp
-    from ctypes import wintypes as W
 
-    k32 = C.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
-    available = getattr(k32, "IsUserCetAvailableInEnvironment", None)  # Windows 10 2004 and later
-    if not (available and available(0)):  # USER_CET_ENVIRONMENT_WIN32_PROCESS (sysinfoapi.h)
-        pytest.skip("no user CET on this machine (IsUserCetAvailableInEnvironment: no)")
-    size = C.c_size_t()
-    k32.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
-    attrs = C.create_string_buffer(size.value)
-    assert k32.InitializeProcThreadAttributeList(attrs, 1, 0, C.byref(size)), C.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]
-    in_proc = 2 << 48 if dynamic == "in-process" else 0  # dynamic CET APIs: ALWAYS_OFF (winbase.h)
-    policy = (C.c_uint64 * 2)(0, 3 << 28 | 1 << 32 | in_proc)  # strict; set-context IP check
-    k32.UpdateProcThreadAttribute.argtypes = [C.c_void_p, W.DWORD, C.c_size_t, C.c_void_p,
-                                              C.c_size_t, C.c_void_p, C.c_void_p]  # fmt: skip
-    mitigation = 0x20007  # PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
-    assert k32.UpdateProcThreadAttribute(attrs, 0, mitigation, policy, 16, None, None)
-    dwords = [(n, W.DWORD) for n in ("x", "y", "xs", "ys", "xc", "yc", "fill", "flags")]
-    si = type("SIEX", (C.Structure,), {"_fields_": [
-        ("cb", W.DWORD), ("r", C.c_void_p), ("desk", C.c_void_p), ("title", C.c_void_p), *dwords,
-        ("show", W.WORD), ("cb2", W.WORD), ("r2", C.c_void_p), ("hin", W.HANDLE),
-        ("hout", W.HANDLE), ("herr", W.HANDLE), ("attrs", C.c_void_p)]})()  # fmt: skip
-    si.cb, si.attrs = C.sizeof(si), C.addressof(attrs)
-    pi = (C.c_void_p * 3)()  # hProcess, hThread, {dwProcessId, dwThreadId}
+    from tests.jit.cet import forced_cet
+
     out = tmp_path / "out.txt"
     paths = [*site.getsitepackages(), str(ROOT / "src"), str(ROOT)]
     base = getattr(sys, "_base_executable", sys.executable)
-    cmd = C.create_unicode_buffer(sp.list2cmdline([base, "-c", _CET, str(out), *paths]))
-    k32.CreateProcessW.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p, W.BOOL,
-                                   W.DWORD, C.c_void_p, C.c_wchar_p, C.c_void_p,
-                                   C.c_void_p]  # fmt: skip
-    if not k32.CreateProcessW(None, cmd, None, None, False, 0x80000, None, str(ROOT),
-                              C.byref(si), pi):  # EXTENDED_STARTUPINFO_PRESENT  # fmt: skip
-        pytest.fail(f"CreateProcessW with forced shadow stacks: error {C.get_last_error()}")  # pyright: ignore[reportAttributeAccessIssue]
-    k32.WaitForSingleObject.argtypes = [C.c_void_p, W.DWORD]
-    timeout = k32.WaitForSingleObject(pi[0], 120_000) != 0  # WAIT_OBJECT_0
-    if timeout:
-        k32.TerminateProcess(C.c_void_p(pi[0]), 1)
-        k32.WaitForSingleObject(pi[0], 10_000)
-    status = W.DWORD()
-    k32.GetExitCodeProcess(C.c_void_p(pi[0]), C.byref(status))
-    for h in pi[:2]:
-        k32.CloseHandle(C.c_void_p(h))
+    status, _ = forced_cet([base, "-c", _CET, str(out), *paths], dynamic, ROOT)
     text = out.read_text() if out.exists() else ""
-    assert not timeout, f"the child ran for 120 s: {text!r}"
     flags = int(text.split("shadow_stack ")[1].split()[0]) if "shadow_stack" in text else -1
     assert flags != -1 and flags & 5 == 5, f"policy not applied: {text!r}"  # enabled, IP check
-    assert status.value == 0, (hex(status.value), text)
+    assert status == 0, (hex(status), text)
     if flags & 0x100:  # CetDynamicApisOutOfProcOnly: no registration in process, so no guard
         assert dynamic == "system" and "cannot register" in text, text
     else:
