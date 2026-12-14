@@ -105,8 +105,10 @@ if(WABOROS_LOADER)
   waboros_c99(waboros_run)
   target_compile_options(waboros_run PRIVATE ${_warn})
   if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    # S0017 step 8c: user shadow stacks; the guard handler's resume addresses are CET continuation targets
-    target_link_options(waboros_run PRIVATE /CETCOMPAT)
+    # S0017 step 8c: user shadow stacks; the guard handler's resume addresses are CET continuation targets,
+    # registered in-process: without /CETDYNAMICAPISINPROC Windows gives a CETCOMPAT image
+    # CetDynamicApisOutOfProcOnly (policy 0x105 on windows-latest, run 49358600739) and guard files are refused
+    target_link_options(waboros_run PRIVATE /CETCOMPAT /CETDYNAMICAPISINPROC)
   endif()
   if(WABOROS_FUZZ)  # item 9 (A7): CMAKE_C_FLAGS has -fsanitize=fuzzer-no-link,...; libFuzzer's main is linked here alone
     add_executable(waboros_fuzz_read tests/loader/fuzz_read.c)

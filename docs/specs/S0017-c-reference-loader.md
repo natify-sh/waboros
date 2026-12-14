@@ -2232,3 +2232,11 @@ When approved and implemented:
   passed, 13 skipped; the mingw x64 build (linked) and the direct mingw x64 and
   `clang --target=aarch64-w64-mingw32` compiles of `os_windows.c`, `guard.c` and `instance.c` clean with
   `-std=c99 -Wall -Wextra -Wconversion -Wvla -DWABOROS_GUARD=1`.
+* 2026-12-14: step 8c, first Windows run (CI run 49358600739, head 5258779; run 49340751527 stopped earlier:
+  Git Bash rewrote `dumpbin /headers` as a path, now `-headers`). `dumpbin` shows "CET compatible"; the forced-CET
+  test passed in both variants (traps exit 0 in-process; no 0xC0000409, so the `longjmp` out of a check-5 refusal
+  survives context-IP validation). Three `test_waboros_run.py` tests failed: by default Windows gives a `/CETCOMPAT`
+  image policy 0x105 (shadow stacks, context-IP validation, CetDynamicApisOutOfProcOnly), so the C loader refused
+  every guard file at check 5 as the policy says. Fix: `waboros_run` is also linked `/CETDYNAMICAPISINPROC` (the
+  image allows the dynamic CET APIs in its own process; lld has it as `/cetdynamicapisinproc` since 2025-09); a
+  host that embeds the loader in a CETCOMPAT image needs the same flag for guard files.
