@@ -2227,7 +2227,7 @@ When approved and implemented:
   CMake: `/CETCOMPAT` on `waboros_run` (MSVC x64). Tests: the forced-CET launch moved from `test_guard.py` into
   `tests/jit/cet.py` (Decision 12 (4)), which also starts the child suspended to read its policy;
   `test_waboros_run.py`'s forced-CET test (TESTING.md). CI (`cloader`, `windows-latest`): `dumpbin /headers`
-  shows "CET compatible"; the forced-CET test runs in `tests/cloader`, and its skip fails the step on x64. Here
+  shows "CET compatible"; the forced-CET test runs in `tests/cloader`. Here
   (Linux x86-64): ctest 100 % (14); `WABOROS_JIT_REQUIRE=1 pytest tests/cloader tests/jit/test_guard.py` 173
   passed, 13 skipped; the mingw x64 build (linked) and the direct mingw x64 and
   `clang --target=aarch64-w64-mingw32` compiles of `os_windows.c`, `guard.c` and `instance.c` clean with
@@ -2240,3 +2240,8 @@ When approved and implemented:
   every guard file at check 5 as the policy says. Fix: `waboros_run` is also linked `/CETDYNAMICAPISINPROC` (the
   image allows the dynamic CET APIs in its own process; lld has it as `/cetdynamicapisinproc` since 2025-09); a
   host that embeds the loader in a CETCOMPAT image needs the same flag for guard files.
+* 2026-12-14: CI run 49370812871 (head d2a1f1e) landed on a `windows-latest` machine without user CET
+  (`IsUserCetAvailableInEnvironment` false): the forced-CET test skipped and the default policy was 0, so it proves
+  nothing about `/CETDYNAMICAPISINPROC`; the step's skip filter missed it (pytest reports the skip at
+  `tests/jit/cet.py`). The step now prints "user CET on this runner: 0|1" and, where it is 1, fails on that skip.
+  8c is accepted only on a run whose line says 1.
