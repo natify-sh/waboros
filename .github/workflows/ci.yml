@@ -347,7 +347,7 @@ jobs:
           if [ "$RUNNER_ARCH" = X64 ]; then
             D=$(cygpath -u "$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
               -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' | head -1 | tr -d '\r')")
-            "$D" /headers build/native/Release/waboros_run.exe | tee dumpbin.txt
+            "$D" -headers build/native/Release/waboros_run.exe | tee dumpbin.txt  # "-": Git Bash rewrites /headers as a path
             grep -q "CET compatible" dumpbin.txt || exit 1
           fi
           # the shim expects the handler here (shim.guard_row): a refused install fails the guard tests, not skips them
