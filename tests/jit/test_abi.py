@@ -321,8 +321,10 @@ def test_interrupt_from_another_thread(tramp: Trampolines) -> None:
         inst.call(0, [])
     elapsed = time.perf_counter() - sent[0]
     t.join()
-    # waking a thread on a shared CI VM took up to 0.11 s; < 1 s still proves "prompt, not hung"
-    assert exc.value.code is TrapCode.INTERRUPT and elapsed < 1.0
+    # waking a thread on a shared CI VM took up to 0.11 s, and 1.08 s and 2.32 s on platforms'
+    # macOS x86_64 under pytest -n auto (runs 49505490801, 49632795333); < 5 s still proves
+    # "prompt, not hung"
+    assert exc.value.code is TrapCode.INTERRUPT and elapsed < 5.0
     assert inst.ctx[INTERRUPT] == 0 and inst.call(1, []) == []  # cleared with the trap
 
 
