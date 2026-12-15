@@ -379,6 +379,37 @@ jobs:
           done
           WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 \
             uv run python -m tests.spec.run --engine cloader-jit-$A $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+      # S0017 step 8d (item 8, Decision 12 (6)): MSVC /fsanitize=address, ctest and waboros_run only (an ASan DLL does
+      # not load into a python.exe without ASan), the ASan runtime from cl.exe's directory on PATH; the files of the
+      # step above. Required on x64; tried on ARM64 (continue-on-error), the result recorded in S0017 "Changes"
+      - if: runner.os == 'Windows'
+        continue-on-error: ${{ runner.arch == 'ARM64' }}
+        run: |
+          set -o pipefail
+          H=x64; A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && H=arm64 && A=aarch64
+          CL=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
+            -find "VC/Tools/MSVC/**/bin/Host$H/$H/cl.exe" | head -1 | tr -d '\r')
+          export PATH="$(dirname "$(cygpath -u "$CL")"):$PATH"
+          ls "$(dirname "$(cygpath -u "$CL")")" | grep -i "clang_rt.asan" || exit 1
+          cmake -S native -B build/asan-msvc -DWABOROS_SLJIT=OFF "-DCMAKE_C_FLAGS=/fsanitize=address /Zi" \
+            -DCMAKE_EXE_LINKER_FLAGS=/INCREMENTAL:NO -DCMAKE_SHARED_LINKER_FLAGS=/INCREMENTAL:NO
+          cmake --build build/asan-msvc --config Release
+          ctest --test-dir build/asan-msvc -C Release -R loader_ --output-on-failure
+          d=build/asan-msvc/Release
+          for b in guard explicit; do
+            echo "== $b"
+            $d/waboros_run.exe build/files/core.jit-$A-$b.wbo setup --wiring > core-san.txt
+            uv run python tools/run_coremark_jit.py --check core-san.txt
+            c=build/files/collector.jit-$A-$b.wbo
+            for f in tests/artifact/data/v1-d75-small-$A-$b.wbo tests/artifact/data/v1-d75-small-$A-$b-thin.wbo; do
+              r=$($d/waboros_run.exe $f add 40 2 --collector $c | tr -d '\r'); test "$r" = "i32 42"
+              r=$($d/waboros_run.exe $f glob --collector $c | tr -d '\r'); test "$r" = "i32 47"
+            done
+            while read -r x code; do $d/waboros_run.exe build/files/traps.jit-$A-$b.wbo $x --expect-trap $code; done \
+              < <(tr -d '\r' < build/files/traps.jit-$A-$b.expect)
+          done
+        env:
+          ASAN_OPTIONS: handle_segv=0:detect_leaks=0
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.

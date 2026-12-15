@@ -228,6 +228,10 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   a nested call, an interrupt). Sanitizers (item 8): here, GCC `address,undefined` builds `build/asan`, runs
   `ctest -R loader_` and, with GCC's runtimes preloaded, the step-3 (now step-5) list through the shim (LESSONS 171); CI's
   `sljit` job installs Clang's sanitizer runtime and runs `ctest -R loader_` with `address,undefined,function`.
+  S0017 step 8d: CI `cloader` on Windows builds `build/asan-msvc` with MSVC `/fsanitize=address` (the ASan runtime
+  from `cl.exe`'s directory on `PATH`), runs `ctest -R loader_` and its `waboros_run` (CoreMark `--check`, the small
+  files with the collector, every trap with `--expect-trap`, guard and explicit); not the shim (an ASan DLL does not
+  load into a `python.exe` without ASan). Required on x64; ARM64 is tried (`continue-on-error`).
   S0017 step 6c: ctest `loader_link_win64` runs the same `test_link.c` on the same file against
   `waboros_loader_win64`, the loader built with `WABOROS_TEST_WIN64` on Linux x86-64 (A6): the Win64 `entry`
   called as `ms_abi`, the file's `win64` record running, `dispatch` an `ms_abi` function. The test asserts that

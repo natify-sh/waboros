@@ -2251,3 +2251,8 @@ When approved and implemented:
   `waboros_run` under its default policy; CoreMark guard and explicit valid (21 678 and 19 630 it/s, one run each,
   not a measurement); `step5.txt` in the three bounds modes pass 64 229, fail 0, skip 1 233, `spec_diff` empty in
   guard and explicit; `gc/` and `exceptions/` under stress and poison pass 905. Next: 8d (MSVC ASan).
+* 2026-12-15: step 8d (MSVC ASan; not yet run on Windows). CI `cloader`, Windows rows: `build/asan-msvc` with
+  `/fsanitize=address /Zi` and `/INCREMENTAL:NO`, the ASan runtime directory (`cl.exe`'s, found by `vswhere`) on
+  `PATH`, `ctest -R loader_`, then its `waboros_run` in guard and explicit: CoreMark `--check`, `small` (fat and thin)
+  with the collector, every trap of `traps.wat` with `--expect-trap` (`ASAN_OPTIONS=handle_segv=0:detect_leaks=0`).
+  x64 required; ARM64 `continue-on-error`, its result to be recorded here (Decision 12 (6)). No C or CMake change.
