@@ -387,8 +387,9 @@ jobs:
         run: |
           set -o pipefail
           A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
-          cmake -S native -B build/asan-msvc -DWABOROS_SLJIT=OFF "-DCMAKE_C_FLAGS=/fsanitize=address /Zi" \
-            -DCMAKE_EXE_LINKER_FLAGS=/INCREMENTAL:NO -DCMAKE_SHARED_LINKER_FLAGS=/INCREMENTAL:NO
+          # "-" options: Git Bash rewrites an argument holding "=/..." as a Windows path (run 49651298959)
+          cmake -S native -B build/asan-msvc -DWABOROS_SLJIT=OFF "-DCMAKE_C_FLAGS=-fsanitize=address -Zi" \
+            -DCMAKE_EXE_LINKER_FLAGS=-INCREMENTAL:NO -DCMAKE_SHARED_LINKER_FLAGS=-INCREMENTAL:NO
           # the ASan runtime DLLs sit beside the cl.exe this build uses (vswhere may name an older toolset)
           CL=$(sed -n 's/^CMAKE_C_COMPILER:[A-Z]*=//p' build/asan-msvc/CMakeCache.txt | tr -d '\r')
           B=$(dirname "$(cygpath -u "$CL")"); echo "cl.exe: $CL"

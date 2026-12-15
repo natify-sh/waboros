@@ -1426,3 +1426,13 @@ What went wrong or surprised us while building the PoC, so it is not found again
     (in cleanup, in `free`). Rule: in a CI step, check the program's exit status in its own command
     (`r=$(prog); test "$r" = …`), not on the left of `&&`. Found: S0017 step 6c, while writing the
     step, 2026-12-09.
+
+178. **Git Bash on a Windows runner rewrites `/option` arguments as paths.**
+    The `cloader` Windows steps run in Git Bash (MSYS2). MSYS2 converts an argument that looks like
+    a POSIX path into a Windows path before it starts a Windows program. `dumpbin /headers` became
+    `dumpbin C:\Program Files\Git\headers` (LNK1181). `-DCMAKE_C_FLAGS=/fsanitize=address /Zi`
+    became a flag holding `C:\Program Files\Git\fsanitize=address`, so `cl.exe` was asked to
+    compile a file named `C:/Program` (C1083). Rule: pass MSVC tools their `-` forms (`dumpbin
+    -headers`, `-fsanitize=address -Zi`, `-INCREMENTAL:NO`), which they accept as `/`; set
+    `MSYS_NO_PATHCONV=1` only where a real path must also pass. Found: S0017 steps 8c and 8d
+    (CI runs 49340751527, 49651298959), 2026-12-15.
