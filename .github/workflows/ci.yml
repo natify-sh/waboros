@@ -381,9 +381,8 @@ jobs:
             uv run python -m tests.spec.run --engine cloader-jit-$A $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
       # S0017 step 8d (item 8, Decision 12 (6)): MSVC /fsanitize=address, ctest and waboros_run only (an ASan DLL does
       # not load into a python.exe without ASan), the ASan runtime from cl.exe's directory on PATH; the files of the
-      # step above. Required on x64; tried on ARM64 (continue-on-error), the result recorded in S0017 "Changes"
+      # step above. Required on both rows (ARM64 since its first run passed, maintainer 2026-12-16)
       - if: runner.os == 'Windows'
-        continue-on-error: ${{ runner.arch == 'ARM64' }}
         run: |
           set -o pipefail
           A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64

@@ -102,7 +102,7 @@ Taken on 2026-11-25 on the revised draft's questions:
     test is a pytest reusing `tests/jit/test_guard.py`'s process launch (moved into a shared
     helper, its second use). (5) A refused CET registration is its own error with the Python
     loader's text, not "out of memory". (6) MSVC `/fsanitize=address` is required on x64; on ARM64
-    it is tried once and the result recorded. (7) The shim finds the DLL in `build/native/Release`
+    it is tried once and the result recorded (it passed; required there too since 2026-12-16). (7) The shim finds the DLL in `build/native/Release`
     (the Visual Studio generator) or at `WABOROS_LOADER_LIB`. (8) `WABOROS_GUARD` is OFF on
     Windows until item 3 in guard mode passes on both Windows rows, then ON in its own commit
     naming the runs (as A8). (9) `waboros_guard_nonchaining` is a no-op returning OK on Windows (a
@@ -2264,3 +2264,7 @@ When approved and implemented:
   `--check`, `small` fat and thin with the collector, every trap of `traps.wat` (`--expect-trap`). ARM64 (Decision 12
   (6), tried once): passes the same; the step stays `continue-on-error` there until the maintainer makes it
   required. Step 8 is complete.
+* 2026-12-16: MSVC ASan required on Windows ARM64 too (maintainer, 2026-12-16; Decision 12 (6) settled by the
+  ARM64 run above): `continue-on-error` removed. The step covers code that runs only there (the handler's
+  `ContextRecord->Pc`, `FlushInstructionCache`, the AAPCS64 entry under Windows) and took about 71 s; if MSVC's ARM64
+  ASan gives false reports, it is turned off with the reason recorded here.
