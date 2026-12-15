@@ -2245,3 +2245,9 @@ When approved and implemented:
   nothing about `/CETDYNAMICAPISINPROC`; the step's skip filter missed it (pytest reports the skip at
   `tests/jit/cet.py`). The step now prints "user CET on this runner: 0|1" and, where it is 1, fails on that skip.
   8c is accepted only on a run whose line says 1.
+* 2026-12-15: step 8c accepted (CI run 49383302222, head 6dfaaff, `cloader` `windows-latest`, "user CET on this
+  runner: 1"). `dumpbin` shows "CET compatible"; `WABOROS_JIT_REQUIRE=1 pytest tests/cloader` 122 passed, 8 skipped
+  (none CET): the forced-CET test in both variants and the guard traps of the `/CETCOMPAT /CETDYNAMICAPISINPROC`
+  `waboros_run` under its default policy; CoreMark guard and explicit valid (21 678 and 19 630 it/s, one run each,
+  not a measurement); `step5.txt` in the three bounds modes pass 64 229, fail 0, skip 1 233, `spec_diff` empty in
+  guard and explicit; `gc/` and `exceptions/` under stress and poison pass 905. Next: 8d (MSVC ASan).
