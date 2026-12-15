@@ -391,7 +391,9 @@ jobs:
           cmake -S native -B build/asan-msvc -DWABOROS_SLJIT=OFF "-DCMAKE_C_FLAGS=-fsanitize=address -Zi" \
             -DCMAKE_EXE_LINKER_FLAGS=-INCREMENTAL:NO -DCMAKE_SHARED_LINKER_FLAGS=-INCREMENTAL:NO
           # the ASan runtime DLLs sit beside the cl.exe this build uses (vswhere may name an older toolset)
-          CL=$(sed -n 's/^CMAKE_C_COMPILER:[A-Z]*=//p' build/asan-msvc/CMakeCache.txt | tr -d '\r')
+          # (a Visual Studio generator keeps it out of CMakeCache.txt: run 49664244079)
+          CL=$(cat build/asan-msvc/CMakeFiles/*/CMakeCCompiler.cmake | tr -d '\r' | sed -n 's/^set(CMAKE_C_COMPILER "\(.*\)")$/\1/p' | head -1)
+          [ -n "$CL" ] || { echo "no cl.exe in CMakeCCompiler.cmake" >&2; exit 1; }
           B=$(dirname "$(cygpath -u "$CL")"); echo "cl.exe: $CL"
           ls "$B" | grep -i "clang_rt.asan" || { echo "no ASan runtime in $B" >&2; exit 1; }
           export PATH="$B:$PATH"
