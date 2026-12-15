@@ -386,13 +386,14 @@ jobs:
         continue-on-error: ${{ runner.arch == 'ARM64' }}
         run: |
           set -o pipefail
-          H=x64; A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && H=arm64 && A=aarch64
-          CL=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest \
-            -find "VC/Tools/MSVC/**/bin/Host$H/$H/cl.exe" | head -1 | tr -d '\r')
-          export PATH="$(dirname "$(cygpath -u "$CL")"):$PATH"
-          ls "$(dirname "$(cygpath -u "$CL")")" | grep -i "clang_rt.asan" || exit 1
+          A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
           cmake -S native -B build/asan-msvc -DWABOROS_SLJIT=OFF "-DCMAKE_C_FLAGS=/fsanitize=address /Zi" \
             -DCMAKE_EXE_LINKER_FLAGS=/INCREMENTAL:NO -DCMAKE_SHARED_LINKER_FLAGS=/INCREMENTAL:NO
+          # the ASan runtime DLLs sit beside the cl.exe this build uses (vswhere may name an older toolset)
+          CL=$(sed -n 's/^CMAKE_C_COMPILER:[A-Z]*=//p' build/asan-msvc/CMakeCache.txt | tr -d '\r')
+          B=$(dirname "$(cygpath -u "$CL")"); echo "cl.exe: $CL"
+          ls "$B" | grep -i "clang_rt.asan" || { echo "no ASan runtime in $B" >&2; exit 1; }
+          export PATH="$B:$PATH"
           cmake --build build/asan-msvc --config Release
           ctest --test-dir build/asan-msvc -C Release -R loader_ --output-on-failure
           d=build/asan-msvc/Release
