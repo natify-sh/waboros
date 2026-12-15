@@ -2256,3 +2256,11 @@ When approved and implemented:
   `PATH`, `ctest -R loader_`, then its `waboros_run` in guard and explicit: CoreMark `--check`, `small` (fat and thin)
   with the collector, every trap of `traps.wat` with `--expect-trap` (`ASAN_OPTIONS=handle_segv=0:detect_leaks=0`).
   x64 required; ARM64 `continue-on-error`, its result to be recorded here (Decision 12 (6)). No C or CMake change.
+* 2026-12-15: step 8d accepted (CI run 49671465945, head c2ffd6f, `cloader` `windows-latest` and `windows-11-arm`;
+  three runs before it stopped in the step's own shell: Git Bash path conversion, LESSONS 178, and `cl.exe`, which a
+  Visual Studio generator keeps out of `CMakeCache.txt`, now read from `CMakeCCompiler.cmake`). MSVC 14.52
+  `-fsanitize=address` on both rows, the runtime `clang_rt.asan_dynamic-x86_64.dll` / `-aarch64.dll` beside
+  `cl.exe`: `ctest -R loader_` 100 % (8), then `waboros_run` in guard and explicit with no report: CoreMark
+  `--check`, `small` fat and thin with the collector, every trap of `traps.wat` (`--expect-trap`). ARM64 (Decision 12
+  (6), tried once): passes the same; the step stays `continue-on-error` there until the maintainer makes it
+  required. Step 8 is complete.
