@@ -1,8 +1,11 @@
-/* The platform layer on Linux (S0017 "Executable memory", "C99 rules": locks; step 2): memory with
- * W^X, reservations, locks, the thread id and the stack bounds, after execmem.py and instance.py's
- * `_stack_bounds` (the oracle). On aarch64 Linux (step 6a) code pages get PROT_BTI where the CPU
- * has BTI and the instruction cache is flushed after the read-execute flip, as execmem.py. macOS
- * (step 7) comes later: off Linux the stack bounds are unknown (the budget's fallback). */
+/* The platform layer on Linux and macOS (S0017 "Executable memory", "C99 rules": locks; steps 2, 7a):
+ * memory with W^X, reservations, locks, the thread id and the stack bounds, after execmem.py and
+ * instance.py's `_stack_bounds` (the oracle). On aarch64 Linux (step 6a) code pages get PROT_BTI where
+ * the CPU has BTI and the instruction cache is flushed after the read-execute flip, as execmem.py. On
+ * macOS arm64 (step 7a, Decision 13 (2)) code is MAP_JIT read-write-execute, written only between
+ * pthread_jit_write_protect_np(0) and (1), then sys_icache_invalidate; never mprotect'ed. macOS x86-64
+ * keeps read-write -> read-execute, as execmem.py. Elsewhere the stack bounds are unknown (the
+ * budget's fallback). */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -13,6 +16,10 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>
+#endif
+#if defined(__APPLE__) && defined(__aarch64__)
+#define APPLE_JIT 1
+#include <libkern/OSCacheControl.h>
 #endif
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/auxv.h>
@@ -68,6 +75,7 @@ static void *map(uint64_t n, int prot, int flags) {
 
 /* PROT_BTI where the CPU reports BTI (AT_HWCAP2 bit 17), as execmem._prot_bti: landing pads are
  * then enforced in every code page we map (the kernel refuses the flag elsewhere) */
+#ifndef APPLE_JIT
 static int exec_prot(void) {
 #if defined(__linux__) && defined(__aarch64__)
 	return PROT_READ | PROT_EXEC | ((getauxval(AT_HWCAP2) & (1UL << 17)) ? PROT_BTI : 0);
@@ -75,18 +83,25 @@ static int exec_prot(void) {
 	return PROT_READ | PROT_EXEC;
 #endif
 }
+#endif
 
 /* [p, p + size) read-write -> read-execute (never both), then the first n bytes made coherent for
  * instruction fetch: on aarch64 the instruction cache is not coherent with data writes (S0004). The
  * flush is resolved at link time (libgcc.a's __aarch64_sync_cache_range or compiler-rt's
  * __clear_cache), never looked up at run time (LESSONS 163; S0017 A10). After the flip, as
- * ExecMem.seal. ctest loader_entry rewrites a page through it (code written twice) */
+ * ExecMem.seal. ctest loader_entry rewrites a page through it (code written twice). macOS arm64: the
+ * flush alone, the page stays MAP_JIT (execmem.py's `_protect` is a no-op there) */
 int os_exec_seal(uint8_t *p, uint64_t size, uint64_t n) {
+#ifdef APPLE_JIT
+	(void)size;
+	sys_icache_invalidate(p, (size_t)n);
+#else
 	if (mprotect(p, (size_t)size, exec_prot())) return -1;
 #if defined(__aarch64__)
 	__builtin___clear_cache((char *)p, (char *)p + n);
 #else
 	(void)n;
+#endif
 #endif
 	return 0;
 }
@@ -94,9 +109,17 @@ int os_exec_seal(uint8_t *p, uint64_t size, uint64_t n) {
 /* the one function that maps code: the runtime's entry, the trampoline copies, a module's .text */
 uint8_t *os_exec_map(const uint8_t *code, uint64_t n, uint64_t *mapped) {
 	uint64_t size = round_page(n ? n : 1);
+#ifdef APPLE_JIT /* writable for this thread only while the copy runs (execmem.write_toggled) */
+	uint8_t *p = (uint8_t *)map(size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_JIT);
+	if (!p) return NULL;
+	pthread_jit_write_protect_np(0);
+	memcpy(p, code, (size_t)n);
+	pthread_jit_write_protect_np(1);
+#else
 	uint8_t *p = (uint8_t *)map(size, PROT_READ | PROT_WRITE, 0);
 	if (!p) return NULL;
 	memcpy(p, code, (size_t)n);
+#endif
 	if (os_exec_seal(p, size, n)) {
 		munmap(p, (size_t)size);
 		return NULL;
@@ -117,8 +140,12 @@ int os_commit(void *p, uint64_t n) {
 }
 
 uint64_t os_thread_id(void) {
-#ifdef __linux__
+#if defined(__linux__)
 	return (uint64_t)syscall(SYS_gettid);
+#elif defined(__APPLE__)
+	uint64_t id = 0; /* system-wide, never reused (a pthread_t address is, by the next thread) */
+	pthread_threadid_np(NULL, &id);
+	return id;
 #else
 	pthread_t t = pthread_self();
 	uint64_t id = 0;
@@ -173,6 +200,21 @@ int os_stack_bounds(uint64_t *lo, uint64_t *hi) {
 	*lo = (uint64_t)(uintptr_t)addr;
 	*hi = *lo + size;
 	return addr != NULL;
+#elif defined(__APPLE__)
+	/* instance.py `_stack_bounds` on darwin: the top and size of pthread_get_stack*_np; on the main
+	 * thread the size may exceed its rlimit, so the smaller; one page above the guard page unusable */
+	pthread_t me = pthread_self();
+	uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(me), size = (uint64_t)pthread_get_stacksize_np(me);
+	*lo = *hi = 0;
+	if (!top) return 0;
+	if (pthread_main_np()) {
+		struct rlimit rl;
+		if (!getrlimit(RLIMIT_STACK, &rl) && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0 && (uint64_t)rl.rlim_cur < size)
+			size = (uint64_t)rl.rlim_cur;
+	}
+	*hi = top;
+	*lo = top - size + os_page();
+	return 1;
 #else
 	*lo = *hi = 0;
 	return 0;

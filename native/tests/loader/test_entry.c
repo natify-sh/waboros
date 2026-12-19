@@ -5,7 +5,8 @@
  * second version (os_exec_seal's flush, A10; only hardware without DIC/IDC can show a missing one). On aarch64 every C entry starts with `bti jc`; where the CPU has BTI
  * (QEMU -cpu max) a C entry without the pad dies of SIGILL in a child, run after the padded ones
  * passed (LESSONS 37; Linux only). Portable through the loader's os functions: Windows x64 (Win64)
- * and ARM64 run it too (step 8a). */
+ * and ARM64 run it too (step 8a), and macOS x86-64 and arm64 (step 7a; on arm64 the rewrite goes
+ * through the MAP_JIT write toggle, never mprotect: Decision 13 (2)). */
 #include <stdio.h>
 #include <string.h>
 #if defined(__aarch64__) && defined(__linux__)
@@ -14,6 +15,14 @@
 #include <sys/auxv.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__)
+#define APPLE_JIT 1
+#endif
+#ifdef __APPLE__
+#include <pthread.h>
+#include <sys/resource.h>
 #endif
 
 #include "internal.h"
@@ -73,8 +82,18 @@ int main(void) {
 	frame[0] = 0;
 	CHECK(waboros_enter(rt->entry, ctx, frame, rt->sp_stub) == 0);
 	CHECK(frame[0] % 16 == SP_MOD);
-#if defined(__linux__) || defined(_WIN32) /* stack bounds on macOS: S0017 step 7 */
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
 	CHECK(os_stack_bounds(&lo, &hi) && lo < frame[0] && frame[0] < hi);
+#ifdef __APPLE__ /* the main thread's bounds for CI's log (S0017 step 7a: the rlimit against the reported size) */
+	{
+		struct rlimit rl;
+		CHECK(!getrlimit(RLIMIT_STACK, &rl));
+		printf("stack: lo=0x%llx hi=0x%llx (%llu KiB) RLIMIT_STACK=%lld pthread_get_stacksize_np=%llu main=%d\n",
+		       (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)((hi - lo) >> 10),
+		       rl.rlim_cur == RLIM_INFINITY ? -1LL : (long long)rl.rlim_cur,
+		       (unsigned long long)pthread_get_stacksize_np(pthread_self()), pthread_main_np());
+	}
+#endif
 #else
 	(void)lo;
 	(void)hi;
@@ -91,9 +110,16 @@ int main(void) {
 			frame[1] = 2;
 			CHECK(waboros_enter(rt->entry, ctx, frame, (uintptr_t)p) == 0 && frame[0] == 42);
 		}
+#ifdef APPLE_JIT /* MAP_JIT: writable for this thread between the toggles, as os_exec_map */
+		if (p) {
+			pthread_jit_write_protect_np(0);
+			memcpy(p, ONE, sizeof ONE);
+			pthread_jit_write_protect_np(1);
+#else
 		CHECK(p && !os_commit(p, m)); /* read-write again (W^X) */
 		if (p) {
 			memcpy(p, ONE, sizeof ONE);
+#endif
 			CHECK(!os_exec_seal(p, m, sizeof ONE));
 			CHECK(waboros_enter(rt->entry, ctx, frame, (uintptr_t)p) == 1 && frame[0] == 42); /* ONE: 1, frame untouched */
 			os_unmap(p, m);

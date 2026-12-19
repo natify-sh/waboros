@@ -2303,3 +2303,33 @@ When approved and implemented:
 * 2026-12-19: step 7 planned (maintainer approved the plan): Decision 13 (the thirteen answers); steps 7a-7d replace
   row 7; the macOS rows' CI column is `ci.yml` `cloader`; "Step 7's order"; totals re-estimated. Locally, the loader
   (all but `os_windows.c`) compiles and links for `aarch64-macos` and `x86_64-macos` with zig's clang.
+* 2026-12-19: step 7a (macOS x86-64 and arm64 without the handler; not yet run on macOS). `os_posix.c`'s Apple
+  parts: on arm64 code is mapped read-write-execute `MAP_JIT`, `os_exec_map`'s one copy runs between
+  `pthread_jit_write_protect_np(0)` and `(1)`, and `os_exec_seal` is `sys_icache_invalidate` alone (never an
+  `mprotect`; `execmem.py`'s darwin arm64 `_alloc`, `_write`, `_protect` and `_flush`); x86-64 keeps read-write then
+  read-execute, as `execmem.py` there. Stack bounds as `instance.py` `_stack_bounds`: `pthread_get_stackaddr_np` the
+  top, `pthread_get_stacksize_np` the size, on the main thread (`pthread_main_np`) the smaller of it and a finite
+  `RLIMIT_STACK`, `lo = top - size + page`. The thread id is `pthread_threadid_np` (never reused; a `pthread_t`
+  address is). `entry.c`: the AAPCS64 bytes on `__APPLE__` too; `#error` under `__has_feature(ptrauth_calls)`
+  (arm64e, RISKS R6; checked with zig's clang and `-Xclang -fptrauth-calls`). `test_entry.c` checks the stack
+  bounds on macOS and prints the main thread's (`stack:`, with `RLIMIT_STACK` and `pthread_get_stacksize_np`, the
+  plan's open question); on arm64 its rewrite goes through the write toggle. CMake: `loader_entry` and
+  `loader_link` on Darwin arm64 (x86-64 had them); `WABOROS_GUARD` unchanged (no Apple handler: guard files refused
+  at check 5). The shim: `libwaboros_loader_shared.dylib` on darwin, the Mach-O 64 cputype (0x01000007: 62,
+  0x0100000C: 183), a universal file refused with an error. CI `cloader`, a macOS step of its own: uv and the spec
+  cache, `loader_entry` and `loader_link` listed (one `grep` each, LESSONS 177), the `stack:` line, uv's Python
+  native (`X64`: `x86_64`, `ARM64`: `arm64`), the no-GC and embedded-collector builds, `WABOROS_JIT_REQUIRE=1
+  pytest -q -rs tests/cloader` failing on any skip but the named ones (no C guard handler, the Windows-only cases,
+  the committed set's single run, the mixed engine), CoreMark explicit through `waboros_run` with `--check`, the
+  guard CoreMark file refused at check 5 for want of a handler, `step5.txt` explicit with the walk check on
+  `cloader-jit-<arch>` and `spec_diff` both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>`, `gc/` and
+  `exceptions/` under stress and poison; `timeout-minutes` 60 on the macOS rows (Decision 13 (8)). Here: zig's clang
+  for `aarch64-macos` and `x86_64-macos` compiles every loader source but `os_windows.c`, and `test_entry.c`, with
+  no warning (`-std=c99 -Wall -Wextra -Wconversion -Wvla`) and links `waboros_run` and `test_entry`; Linux ctest
+  14/14 (and `build/native-a64` under QEMU 14/14); `tests/cloader` 124 passed, 6 skipped (as before); the explicit
+  step-5 loop pass 64 229, fail 0, skip 1 233; mingw-w64 x64 (linked) and `clang --target=aarch64-w64-mingw32`
+  compiles clean. **Size:** C ~75, CMake 3, Python ~10, CI ~52.
+  **Review:** nothing to fix in code; TESTING.md's OS row corrected. Deferred: `shim.guard_handler` takes any
+  refusal of the guard file as "no handler" (check the reason in 7b); `pthread_jit_write_protect_np(1)` is
+  unconditional and a MAP_JIT refusal (no `allow-jit`) is a plain resource error, as in `execmem.py` (the
+  embedding note of Decision 13 (13)).

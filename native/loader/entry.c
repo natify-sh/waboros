@@ -4,7 +4,8 @@
  * tests/cloader/test_entry_bytes.py. No artifact carries them. One executable copy per process,
  * mapped on first use under the process lock. The AAPCS64 pair starts with `bti jc` and never
  * touches x18 (the TEB on Windows). On Windows x64 the Win64 bytes are the host's own convention;
- * on Windows ARM64 the AAPCS64 pair runs as on Linux (step 8a). macOS arm64 (MAP_JIT) is step 7. The
+ * on Windows ARM64 and macOS arm64 the AAPCS64 pair runs as on Linux (steps 8a, 7a: no x18, a frame
+ * record, sp 16-aligned, `bti jc` a NOP; Decision 13 (3)); arm64e (pointer authentication) is refused. The
  * Win64 bytes also run on Linux x86-64 in the Win64 test build (WABOROS_TEST_WIN64, S0017 A6),
  * called as `ms_abi`. */
 #include <stddef.h>
@@ -58,9 +59,14 @@ static const uint8_t ENTRY_SYSV[] = {
 #define SP_STUB SP_STUB_SYSV
 #define ENTRY_RET ENTRY_SYSV_RET
 #define ENTRY_SAVED ENTRY_SYSV_SAVED
-#elif (defined(__aarch64__) || defined(_M_ARM64)) && (defined(__linux__) || defined(_WIN32))
-/* Linux and Windows ARM64 (step 8a); macOS arm64 (MAP_JIT) is step 7. This gate also covers Linux
- * musl aarch64 and Android arm64, which are step 9's rows (S0017 "Rows") and not tested yet */
+#elif (defined(__aarch64__) || defined(_M_ARM64)) && (defined(__linux__) || defined(_WIN32) || defined(__APPLE__))
+/* Linux, Windows ARM64 (step 8a) and macOS arm64 (step 7a). This gate also covers Linux musl aarch64
+ * and Android arm64, which are step 9's rows (S0017 "Rows") and not tested yet */
+#if defined(__has_feature)
+#if __has_feature(ptrauth_calls)
+#error "arm64e (pointer authentication) is not supported: the entry bytes and the code do not sign return addresses (RISKS R6)"
+#endif
+#endif
 /* entry(x0 ctx, x1 frame, x2 c_entry), then sp_stub (a C entry: frame[0] = sp) */
 static const uint8_t ENTRY_AAPCS64[] = {
 	0xdf, 0x24, 0x03, 0xd5, 0xfd, 0x7b, 0xb8, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9,

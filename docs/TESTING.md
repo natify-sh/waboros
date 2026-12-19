@@ -186,6 +186,15 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   poison) with `spec_diff` empty both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` on the
   same runner (Decision 12 (10): parity, not Linux's counts). Locally the Windows sources are only compiled
   (mingw-w64 x64 linked, `clang --target=aarch64-w64-mingw32`): wine does not start here.
+  S0017 step 7a (macOS x86-64 and arm64, no C handler yet): `cloader` on `macos-26` and `macos-26-intel`, in a
+  step of its own, lists `loader_entry` and `loader_link`, prints the main thread's stack bounds as the loader
+  sees them (`loader_entry`'s `stack:` line, with `RLIMIT_STACK` and `pthread_get_stacksize_np`), runs
+  `tests/cloader` (`WABOROS_JIT_REQUIRE=1`, faulthandler kept; the shim finds `libwaboros_loader_shared.dylib` by
+  its Mach-O cputype and refuses a universal file) and fails on any skip but the named ones, CoreMark explicit
+  through `waboros_run` with `--check`, the guard CoreMark file refused at check 5, and `step5.txt` explicit on
+  `cloader-jit-<arch>` (walk check; `gc/` and `exceptions/` also under stress and poison) with `spec_diff` empty
+  both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). Locally the loader is only
+  compiled and linked with `uvx --from ziglang python -m ziglang cc -target {aarch64,x86_64}-macos` (13 (12)).
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
   `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.
@@ -627,7 +636,7 @@ poison and `WABOROS_JIT_GC_VERIFY=1`, in-process and through files.
 | axis | values |
 |---|---|
 | Python | `ci` job `test`: CPython 3.11, 3.12, 3.13, 3.14, 3.15, 3.15t (free-threaded); PyPy 3.11 (D19). `platforms.yml`: a narrower set per platform (`ci/harness/pyproject.toml`: the oldest and the newest free-threaded, 3.14 on Linux x86_64 glibc, 3.13 for musl, i686, armv7l, Android and Pyodide) |
-| OS | Linux x86-64 (all jobs of `ci`, and `platforms.yml`: glibc, musl, i686); Linux arm (`ubuntu-24.04-arm`: job `arm64` of `ci`, and aarch64 and armv7l in `platforms.yml`; armv7l is skipped with a warning on a runner that cannot execute 32-bit ARM, checked before cibuildwheel, no QEMU (maintainer, 2026-12-08)); Windows x64 (`windows-latest`), macOS x64 (`macos-26-intel`), Windows ARM64 (`windows-11-arm`) and macOS arm64 (`macos-26`) only in `platforms.yml` (cibuildwheel, below) |
+| OS | Linux x86-64 (all jobs of `ci`, and `platforms.yml`: glibc, musl, i686); Linux arm (`ubuntu-24.04-arm`: job `arm64` of `ci`, and aarch64 and armv7l in `platforms.yml`; armv7l is skipped with a warning on a runner that cannot execute 32-bit ARM, checked before cibuildwheel, no QEMU (maintainer, 2026-12-08)); Windows x64 (`windows-latest`), macOS x64 (`macos-26-intel`), Windows ARM64 (`windows-11-arm`) and macOS arm64 (`macos-26`): the package only in `platforms.yml` (cibuildwheel, below); the C loader in `ci.yml` `cloader` (S0017 steps 7 and 8) |
 | target | `pyc` everywhere; `jit-*` where the machine matches; `mpy` with the MicroPython unix port (phase 8, not in CI yet) |
 | development targets | `jit-sljit-x86_64` (job `sljit`: in-process and through files, both bounds modes, `gc` and `exceptions` under stress); `jit-sljit-aarch64` in `arm64-bti` (QEMU, explicit, BTI enforced) and in `arm64` (native, guard); never selected by `auto`, not in `platforms.yml` (S0016) |
 | native arm64 | `jit-aarch64` on GitHub's arm64 runners: `ubuntu-24.04-arm` (job `arm64` of `ci`, and `platforms.yml`), `macos-26` (macOS arm64, `MAP_JIT`) and `windows-11-arm` (`platforms.yml`; labels per actions/runner-images) |
@@ -693,8 +702,8 @@ gets it inside `test-sources = ["tests", ...]`. Refill locally with
 (stale ones are harmless; delete the directory to drop them).
 
 `.github/workflows/platforms.yml` (cibuildwheel; config `ci/harness/pyproject.toml`; the same triggers
-as `ci`, its own concurrency group) is the only place where macOS, Windows, Android and Pyodide are
-tested, and also runs the Linux wheels (glibc and musl x86_64, i686, aarch64, armv7l). It tests the
+as `ci`, its own concurrency group) is the only place where the package is tested on macOS, Windows, Android and Pyodide (the C loader
+runs on macOS and Windows in `ci.yml` `cloader`), and also runs the Linux wheels (glibc and musl x86_64, i686, aarch64, armv7l). It tests the
 installed wheel, not `src/`: `pytest tests --jit-bounds=guard,explicit` on every cell (`auto,explicit` on Linux
 aarch64), and once per JIT platform (Linux glibc and musl x86_64, Linux aarch64,
 macOS, Windows, both architectures; one Python each) `ci/harness/spec.py`: the spec suite on `wasmtime`, `pyc`,

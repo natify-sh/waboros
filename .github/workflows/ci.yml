@@ -292,6 +292,7 @@ jobs:
           - { os: windows-latest, sljit: "ON" }
           - { os: windows-11-arm, sljit: "ON" }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 360 }}  # S0017 Decision 13 (8); 360: the default
     defaults:
       run: { shell: bash }
     steps:
@@ -413,6 +414,57 @@ jobs:
           done
         env:
           ASAN_OPTIONS: handle_segv=0:detect_leaks=0
+      # S0017 step 7a (Decision 13): the runtime on macOS x86-64 and arm64 without the handler (guard files refused at
+      # check 5), explicit bounds, parity with the Python loader through files on this runner. Its own step (Decision 13
+      # (7)); pytest keeps faulthandler (13 (6)). BSD grep and sed, bash 3.2
+      - if: runner.os == 'macOS'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with: { cache-python: true }
+      - if: runner.os == 'macOS'
+        run: uv sync --python 3.13
+      - if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .cache/spec
+          key: spec-${{ runner.os }}-${{ hashFiles('tests/spec/fetch.py', 'tests/spec/spectest.wat') }}
+      - if: runner.os == 'macOS'
+        run: |
+          set -o pipefail
+          uv run python tests/spec/fetch.py
+          ctest --test-dir build/native -N | tee ctest-n.txt
+          grep -qw loader_entry ctest-n.txt || exit 1
+          grep -qw loader_link ctest-n.txt || exit 1
+          # the main thread's stack bounds as the loader sees them, with RLIMIT_STACK and pthread_get_stacksize_np
+          ctest --test-dir build/native -R loader_entry -V | tee entry.txt
+          grep "stack: lo=" entry.txt || exit 1
+          A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
+          M=$(uv run python -c "import platform; print(platform.machine())"); echo "python machine: $M"
+          case "$RUNNER_ARCH:$M" in X64:x86_64|ARM64:arm64) ;; *) echo "python is not native: $M on $RUNNER_ARCH" >&2; exit 1;; esac
+          cmake -S native -B build/native-nogc -DWABOROS_WITH_GC=OFF -DWABOROS_SLJIT=OFF
+          cmake --build build/native-nogc
+          uv run python -m tests.cloader.collector build/collector.wbo
+          cmake -S native -B build/native-cwbo -DWABOROS_COLLECTOR_WBO="$PWD/build/collector.wbo" -DWABOROS_SLJIT=OFF
+          cmake --build build/native-cwbo
+          WABOROS_JIT_REQUIRE=1 uv run pytest -q -rs tests/cloader | tee pytest-n.txt
+          # the skips allowed here: no C guard handler on macOS until 7b, Windows-only cases, the mixed engine (Linux)
+          if grep -E "^SKIPPED" pytest-n.txt | grep -v -F -e "the C loader has no guard handler here" \
+            -e "the C loader has no fault handler on this host" -e "this build of the C loader has no guard handler here" \
+            -e "the vectored handler (S0017 step 8b)" -e "CET shadow stacks: Windows x64" \
+            -e "the committed set holds both modes" -e "no mixed engine on this row"; then exit 1; fi
+          R=build/native/waboros_run
+          uv run python -m tests.cloader.make_files build/files
+          $R build/files/core.jit-$A-explicit.wbo setup --wiring | tee c-explicit.txt
+          uv run python tools/run_coremark_jit.py --check c-explicit.txt
+          $R --check build/files/core.jit-$A-guard.wbo | tee c-guard.txt  # exits 0 on a refusal: the text is checked
+          grep -q "refused check=5 .*no fault handler for this host" c-guard.txt || exit 1
+          S5="$(cat tests/cloader/step5.txt)"
+          export WABOROS_JIT_BOUNDS=explicit
+          WABOROS_JIT_WALK_CHECK=1 uv run python -m tests.spec.run --engine cloader-jit-$A --json c-explicit.json $S5
+          WABOROS_JIT_ARTIFACT=1 uv run python -m tests.spec.run --engine jit-$A --json py-explicit.json $S5
+          uv run python tools/spec_diff.py py-explicit.json c-explicit.json
+          uv run python tools/spec_diff.py c-explicit.json py-explicit.json
+          WABOROS_JIT_WALK_CHECK=1 WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 \
+            uv run python -m tests.spec.run --engine cloader-jit-$A $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.

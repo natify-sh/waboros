@@ -2,10 +2,11 @@
 """The ctypes shim over `waboros_loader_shared` (S0017 "The harness"): an engine that loads bytes
 and dumps them (step 1); stores, instantiation and calls (step 2, `Store`; the spec engines are in
 `engine.py`). The library is `build/native/libwaboros_loader_shared.so` (Windows:
-`waboros_loader_shared.dll`, in `build/native/Release` from the Visual Studio generator) or
-`WABOROS_LOADER_LIB`, a file or a directory, as `tests/sljit` finds its library: by ELF or PE
-machine, refused when older than a `native/` source. The test compiler is a callback into the Python
-compiler of a target (the compiler seam, `compiler.h`), until the embedded one exists (D68)."""
+`waboros_loader_shared.dll`, in `build/native/Release` from the Visual Studio generator; macOS:
+`.dylib`) or `WABOROS_LOADER_LIB`, a file or a directory, as `tests/sljit` finds its library: by
+ELF, PE or Mach-O machine, refused when older than a `native/` source. The test compiler is a
+callback into the Python compiler of a target (the compiler seam, `compiler.h`), until the
+embedded one exists (D68)."""
 
 import contextlib
 import ctypes
@@ -26,7 +27,11 @@ from waboros.targets.jit.common import artifact as A
 from waboros.targets.jit.common import guard
 
 WIN = sys.platform == "win32"
-NAME = "waboros_loader_shared.dll" if WIN else "libwaboros_loader_shared.so"
+NAME = (
+    "waboros_loader_shared.dll"
+    if WIN
+    else "libwaboros_loader_shared." + ("dylib" if sys.platform == "darwin" else "so")
+)
 EXE = ".exe" if WIN else ""
 OK, NOT_OURS, REFUSED, NEEDS_COMPILER, E_INTERNAL = 0, 1, 2, 3, 16
 E_NO_GC_BUILD, E_NO_COLLECTOR, E_LINK, E_TYPE, E_ARG = 4, 5, 6, 7, 8
@@ -52,9 +57,14 @@ def built(d: Path, name: str) -> Path:
 
 
 def _pe_or_elf_machine(p: Path) -> int:
-    """The ELF e_machine, or a PE file's machine as an ELF number (0x8664: 62, 0xAA64: 183)."""
+    """The ELF e_machine, or a PE or Mach-O file's machine as an ELF number (0x8664: 62, 0xAA64:
+    183; Mach-O cputype 0x01000007: 62, 0x0100000C: 183). A universal Mach-O is refused."""
     with p.open("rb") as f:
         head = f.read(64)
+        if head[:4] in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):  # FAT_MAGIC(_64), big-endian
+            raise RuntimeError(f"{p} is a universal Mach-O: build for one architecture")
+        if head[:4] == b"\xcf\xfa\xed\xfe":  # MH_MAGIC_64, little-endian; cputype follows
+            return {0x01000007: 62, 0x0100000C: 183}.get(int.from_bytes(head[4:8], "little"), 0)
         if head[:2] != b"MZ":
             return _machine(p)
         f.seek(int.from_bytes(head[60:64], "little") + 4)  # e_lfanew, then the PE signature

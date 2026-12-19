@@ -178,9 +178,9 @@ if(WABOROS_BUILD_TESTS)
       set(_arch aarch64)
       set(_other x86_64)
     endif()
-    # S0017 steps 2, 6a and 8a: the runtime's entry and sp_stub run hand-assembled C entries (x86-64 SysV and
-    # Win64, Linux and Windows AAPCS64 hosts; macOS arm64: step 7)
-    if(_arch STREQUAL "x86_64" OR (_arch STREQUAL "aarch64" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$"))
+    # S0017 steps 2, 6a, 8a and 7a: the runtime's entry and sp_stub run hand-assembled C entries (x86-64 SysV and
+    # Win64, Linux, Windows and macOS AAPCS64 hosts)
+    if(_arch STREQUAL "x86_64" OR (_arch STREQUAL "aarch64" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows|Darwin)$"))
       add_executable(waboros_test_entry tests/loader/test_entry.c)
       target_link_libraries(waboros_test_entry PRIVATE waboros::loader)
       target_include_directories(waboros_test_entry PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/loader")
