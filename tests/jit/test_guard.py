@@ -205,6 +205,7 @@ def test_auto_is_explicit_silently_where_guard_cannot_be(
     warning, and it runs; `guard` there compiles but refuses to instantiate."""
     monkeypatch.setenv("WABOROS_JIT_BOUNDS", "auto")
     tgt = type(base.TARGETS[JIT]())
+    wat(LOAD)  # wasmtime (the WAT tool) imported before `platform.machine` is patched (xdist order)
     if why == "unverified row":
         monkeypatch.setattr(tgt, "verified", frozenset())
     elif why == "unknown libc":
@@ -229,6 +230,29 @@ def test_auto_is_explicit_silently_where_guard_cannot_be(
         monkeypatch.setenv("WABOROS_JIT_BOUNDS", "guard")
         with pytest.raises((OSError, RuntimeError)):
             build(wat(LOAD))
+
+
+@pytest.mark.parametrize("row", ["android", "linux-musl"])
+def test_android_arm64_has_guard_only_when_asked(row: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """S0017 Decision 10 as amended (maintainer, 2026-11-25): jit-aarch64 has a handler on Android
+    (bionic) that `guard` selects and `auto` does not (not verified on a device, D47 rule 3);
+    none on musl aarch64. A simulated host: the row and the machine are patched, and `_handler`
+    is non-empty, so `install` stops after its row check and installs nothing."""
+    from waboros.targets.jit.aarch64 import JitAarch64Target
+
+    tgt = JitAarch64Target()
+    monkeypatch.setattr(guard, "host_row", lambda: row)
+    monkeypatch.setattr(guard.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(guard, "_handler", {"addr": 0})
+    monkeypatch.setenv("WABOROS_JIT_BOUNDS", "auto")
+    assert not guard.wanted(tgt)
+    monkeypatch.setenv("WABOROS_JIT_BOUNDS", "guard")
+    assert guard.wanted(tgt)  # compiles guard code; instantiation installs
+    if row == "android":
+        guard.install(tgt)
+    else:
+        with pytest.raises(RuntimeError, match="no fault handler for linux-musl on aarch64"):
+            guard.install(tgt)
 
 
 # /proc/self/maps lines of CPython on Alpine 3.24 (x86-64; aarch64 differs in the name only)
@@ -326,6 +350,7 @@ def test_far_mode_drops_the_fault_points_of_the_first_attempt(
     if JIT != "jit-aarch64":
         pytest.skip("x86-64 has no far mode")
     from tests.jit.test_compiler_aarch64 import _module  # pyright: ignore[reportPrivateUsage]
+    from waboros.targets.jit.aarch64.abi import BODY
     from waboros.targets.jit.aarch64.backend import Backend
 
     rewinds: list[int] = []
@@ -340,7 +365,7 @@ def test_far_mode_drops_the_fault_points_of_the_first_attempt(
     mod = parse(_module(n, around))
     validate(mod)
     c = base.TARGETS[JIT]().compile(mod)
-    assert isinstance(c, Compiled) and len(rewinds) == 1 and (rewinds[0] > 0) == around
+    assert isinstance(c, Compiled) and len(rewinds) == 1 and (rewinds[0] > BODY) == around
     at = [p for p, _ in c.faults]
     assert len(at) == n and at == sorted(set(at)) and at[-1] < c.data_start
     inst = build(_module(n, around))
@@ -615,7 +640,7 @@ def test_broken_checks_every_signal_we_take(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(guard, "_handler", {"addr": 0x1000, "sigaction": query, "py": py})
     assert guard.broken() is None
     acts[signal.SIGBUS] = 0  # SIG_DFL
-    assert guard.broken() == "SIGBUS reset to SIG_DFL/SIG_IGN"
+    assert (guard.broken() or "").startswith("SIGBUS reset to SIG_DFL/SIG_IGN")  # Android: + a hint
     acts[signal.SIGBUS] = 0x2000
     with monkeypatch.context() as m:
         m.setattr(guard.signal, "getsignal", lambda s: print if s == signal.SIGBUS else py[s])  # pyright: ignore[reportUnknownLambdaType]
@@ -1081,8 +1106,8 @@ def test_guard_traps_under_forced_cet_shadow_stacks(dynamic: str, tmp_path: Path
     """S0006 step 4, the EH-continuation question. python.exe is not CETCOMPAT (python.org 3.13.9
     and 3.14.0, uv's 3.13.18: no IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT, no /guard:cf), so user
     shadow stacks are off by default. This child is created with them on in strict mode and with
-    context-IP validation always on (PROCESS_CREATION_MITIGATION_POLICY2_*, winbase.h): if
-    Windows refused the resume address the handler writes into the context, the child would die
+    context-IP validation always on (`tests.jit.cet.forced_cet`, shared with the C loader's test):
+    if Windows refused the resume address the handler writes into the context, the child would die
     instead of printing two traps. The child is the base interpreter (`sys._base_executable`): a
     venv's python.exe is a launcher that starts the real one as a second process, which would not
     inherit the policy. Skips only where the machine has no user CET
@@ -1093,56 +1118,18 @@ def test_guard_traps_under_forced_cet_shadow_stacks(dynamic: str, tmp_path: Path
     (..._CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF): registration works, two traps; "system"
     leaves that to the system (it was on in that run, policy 0x115): guard mode must be refused
     with an error there, never crash."""
-    import ctypes as C
     import site
-    import subprocess as sp
-    from ctypes import wintypes as W
 
-    k32 = C.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
-    available = getattr(k32, "IsUserCetAvailableInEnvironment", None)  # Windows 10 2004 and later
-    if not (available and available(0)):  # USER_CET_ENVIRONMENT_WIN32_PROCESS (sysinfoapi.h)
-        pytest.skip("no user CET on this machine (IsUserCetAvailableInEnvironment: no)")
-    size = C.c_size_t()
-    k32.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
-    attrs = C.create_string_buffer(size.value)
-    assert k32.InitializeProcThreadAttributeList(attrs, 1, 0, C.byref(size)), C.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]
-    in_proc = 2 << 48 if dynamic == "in-process" else 0  # dynamic CET APIs: ALWAYS_OFF (winbase.h)
-    policy = (C.c_uint64 * 2)(0, 3 << 28 | 1 << 32 | in_proc)  # strict; set-context IP check
-    k32.UpdateProcThreadAttribute.argtypes = [C.c_void_p, W.DWORD, C.c_size_t, C.c_void_p,
-                                              C.c_size_t, C.c_void_p, C.c_void_p]  # fmt: skip
-    mitigation = 0x20007  # PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
-    assert k32.UpdateProcThreadAttribute(attrs, 0, mitigation, policy, 16, None, None)
-    dwords = [(n, W.DWORD) for n in ("x", "y", "xs", "ys", "xc", "yc", "fill", "flags")]
-    si = type("SIEX", (C.Structure,), {"_fields_": [
-        ("cb", W.DWORD), ("r", C.c_void_p), ("desk", C.c_void_p), ("title", C.c_void_p), *dwords,
-        ("show", W.WORD), ("cb2", W.WORD), ("r2", C.c_void_p), ("hin", W.HANDLE),
-        ("hout", W.HANDLE), ("herr", W.HANDLE), ("attrs", C.c_void_p)]})()  # fmt: skip
-    si.cb, si.attrs = C.sizeof(si), C.addressof(attrs)
-    pi = (C.c_void_p * 3)()  # hProcess, hThread, {dwProcessId, dwThreadId}
+    from tests.jit.cet import forced_cet
+
     out = tmp_path / "out.txt"
     paths = [*site.getsitepackages(), str(ROOT / "src"), str(ROOT)]
     base = getattr(sys, "_base_executable", sys.executable)
-    cmd = C.create_unicode_buffer(sp.list2cmdline([base, "-c", _CET, str(out), *paths]))
-    k32.CreateProcessW.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p, W.BOOL,
-                                   W.DWORD, C.c_void_p, C.c_wchar_p, C.c_void_p,
-                                   C.c_void_p]  # fmt: skip
-    if not k32.CreateProcessW(None, cmd, None, None, False, 0x80000, None, str(ROOT),
-                              C.byref(si), pi):  # EXTENDED_STARTUPINFO_PRESENT  # fmt: skip
-        pytest.fail(f"CreateProcessW with forced shadow stacks: error {C.get_last_error()}")  # pyright: ignore[reportAttributeAccessIssue]
-    k32.WaitForSingleObject.argtypes = [C.c_void_p, W.DWORD]
-    timeout = k32.WaitForSingleObject(pi[0], 120_000) != 0  # WAIT_OBJECT_0
-    if timeout:
-        k32.TerminateProcess(C.c_void_p(pi[0]), 1)
-        k32.WaitForSingleObject(pi[0], 10_000)
-    status = W.DWORD()
-    k32.GetExitCodeProcess(C.c_void_p(pi[0]), C.byref(status))
-    for h in pi[:2]:
-        k32.CloseHandle(C.c_void_p(h))
+    status, _ = forced_cet([base, "-c", _CET, str(out), *paths], dynamic, ROOT)
     text = out.read_text() if out.exists() else ""
-    assert not timeout, f"the child ran for 120 s: {text!r}"
     flags = int(text.split("shadow_stack ")[1].split()[0]) if "shadow_stack" in text else -1
     assert flags != -1 and flags & 5 == 5, f"policy not applied: {text!r}"  # enabled, IP check
-    assert status.value == 0, (hex(status.value), text)
+    assert status == 0, (hex(status), text)
     if flags & 0x100:  # CetDynamicApisOutOfProcOnly: no registration in process, so no guard
         assert dynamic == "system" and "cannot register" in text, text
     else:

@@ -35,7 +35,7 @@ build-frontend = "build[uv]"
 before-build = "pip wheel --no-deps --wheel-dir {project}/ci/deps {project}"
 # auditwheel refuses a wheel without an ELF file, and there is nothing to repair
 repair-wheel-command = ""
-test-requires = ["pytest", "pytest-xdist", "wasmtime==50.0.1", "wasm-tools-package==1.263.0.0", "pywasm"]
+test-requires = ["pytest", "pytest-xdist", "wasmtime==51.0.0", "wasm-tools-package==1.264.0.0", "pywasm"]
 # The JIT platforms run the tests that compile JIT code once per bounds mode (guard, explicit), in
 # one pytest run: the mode is a pytest option (tests/conftest.py), not an environment variable, so it
 # is the same in sh, cmd and the Android app, where cibuildwheel has no test-environment. Windows runs
@@ -71,7 +71,7 @@ before-build = "uv build --wheel --out-dir {project}/ci/deps {project}"
 build = "cp313-*"
 test-skip = "*-android_arm64_v8a"  # the emulator has the runner's architecture: x86_64 only
 test-requires = ["pytest"]
-test-sources = ["tests", "tools", "docs", "poc/in/core.wasm", "poc/bench/switch/vm.wasm", "poc/bench/corpus/hash.wasm", "poc/bench/corpus/mono.wasm", "poc/bench/corpus/zip.wasm"]  # docs: tests/test_features.py copies it; the wasm: tests/test_pyc_branches.py
+test-sources = ["tests", "tools", "docs", "native/loader/entry.c", "native/loader/collector_wasm.c", "poc/in/core.wasm", "poc/bench/switch/vm.wasm", "poc/bench/corpus/hash.wasm", "poc/bench/corpus/mono.wasm", "poc/bench/corpus/zip.wasm"]  # docs: tests/test_features.py copies it; entry.c: tests/cloader/test_entry_bytes.py; collector_wasm.c: test_collector_bytes.py; the wasm: tests/test_pyc_branches.py
 test-command = "python -m pytest tests --jit-bounds=guard,explicit -q -rs -p no:cacheprovider --ignore=tests/spec"
 
 # Pyodide: pyc only, no wasmtime wheel. No pytest-xdist on Android and Pyodide: its workers are

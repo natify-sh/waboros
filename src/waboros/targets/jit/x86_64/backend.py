@@ -16,14 +16,11 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from waboros.targets.base import TrapCode
-from waboros.targets.jit.common import lower
-from waboros.targets.jit.common.backend import NEGATE, SWAP, AddK, Dst, Imm, Operand, Reg, Slot
+from waboros.targets.jit.common import gc, lower
+from waboros.targets.jit.common.backend import AddK, Dst, Imm, Operand, Reg, Slot
 from waboros.targets.jit.common.compiler import EXN, SUPPORTED, WIDEOPS
 from waboros.targets.jit.common.context import (
-    ARENA_CURSOR,
-    ARENA_LIMIT,
     EXCEPTION,
-    EXN_REFILL,
     HOST_BRIDGE,
     INTERRUPT,
     NSTACK_LIMIT,
@@ -32,8 +29,25 @@ from waboros.targets.jit.common.context import (
     TAIL_SWITCH,
     VSTACK_LIMIT,
 )
+from waboros.targets.jit.common.lir import (
+    CONV,
+    F64,
+    I32,
+    I64,
+    NEGATE,
+    SWAP,
+    BinOp,
+    Cond,
+    Conv,
+    DivOp,
+    FBinOp,
+    FCond,
+    FUnOp,
+    UnOp,
+    WideOp,
+)
 from waboros.targets.jit.x86_64 import simd as v128
-from waboros.targets.jit.x86_64.abi import MEM0
+from waboros.targets.jit.x86_64.abi import MEM0, POOL_VOLATILE
 from waboros.targets.jit.x86_64.encoder import (
     R8,
     R9,
@@ -57,10 +71,20 @@ from waboros.targets.jit.x86_64.encoder import (
 )
 
 POOL = (RBX, RBP, RSI, RDI, R8, R9, R10, R11)  # pinnable; never used by the trampolines' roles
+HOP = 0x80000001  # private status (S0015, bit 31): a body returns it to its module's C entry to hop
 STATUS_MISALIGNED = 255  # test builds only (`check_align`): a call site found rsp % 16 != 0
-CC = {"eq": "e", "ne": "ne", "lt_s": "l", "lt_u": "b", "gt_s": "g", "gt_u": "a", "le_s": "le",
-      "le_u": "be", "ge_s": "ge", "ge_u": "ae"}  # fmt: skip
-SHIFTS = {"shl": "shl", "shr_s": "sar", "shr_u": "shr", "rotl": "rol", "rotr": "ror"}
+# the LIR selectors (lir.py, S0019) onto the encoder's mnemonics; CC is indexed by Cond
+CC = ("e", "ne", "l", "b", "g", "a", "le", "be", "ge", "ae")
+B, U, FB, FU = BinOp, UnOp, FBinOp, FUnOp
+SHIFTS = {B.SHL: "shl", B.SHR_S: "sar", B.SHR_U: "shr", B.ROTL: "rol", B.ROTR: "ror"}
+ALU_OF = {B.ADD: "add", B.SUB: "sub", B.AND: "and", B.OR: "or", B.XOR: "xor"}
+SSE_OF = {FB.ADD: "add", FB.SUB: "sub", FB.MUL: "mul", FB.DIV: "div", FB.MIN: "min",
+          FB.MAX: "max"}  # fmt: skip
+FCC = {FCond.EQ: "e", FCond.NE: "ne", FCond.GT: "a", FCond.GE: "ae"}  # lt/le are swapped first
+DIV_SIGNED = frozenset((DivOp.DIV_S, DivOp.REM_S))
+DIV_REM = frozenset((DivOp.REM_S, DivOp.REM_U))
+CLZ_CTZ, EXTEND8_16 = frozenset((U.CLZ, U.CTZ)), frozenset((U.EXTEND8_S, U.EXTEND16_S))
+MIN_MAX, ABS_NEG = frozenset((FB.MIN, FB.MAX)), frozenset((FU.ABS, FU.NEG))
 M32, M64 = 0xFFFFFFFF, (1 << 64) - 1
 
 
@@ -88,8 +112,9 @@ def _imm32(o: Operand, wide: bool) -> int | None:
 
 class Backend:
     pool = POOL
+    record_sites = 3  # own context, this compiler's other contexts, the C entry (D71)
     tos = RAX
-    supported = SUPPORTED | v128.SUPPORTED | frozenset(WIDEOPS) | EXN
+    supported = SUPPORTED | v128.SUPPORTED | frozenset(WIDEOPS) | EXN | gc.OPS  # GC: S0013
 
     def __init__(self, check_align: bool = False, *, guard: bool = False) -> None:
         self.a = Asm()
@@ -99,6 +124,8 @@ class Backend:
         self.faults: list[tuple[int, int]] = []  # (fault offset, resume offset), by `finish`
         self._faults: list[tuple[int, Label]] = []
         self._oob: Label | None = None  # the stub of the unchecked access `_bounds` just formed
+        self.sites: list[tuple[int, int, int]] = []  # (ret, ret_at, up) per call (S0013 3a)
+        self._centry, self._centry_ret = self.a.label(), self.a.label()  # the module's C entry
 
     # ---------------------------------------------------------------- labels, frames, traps
     def new_label(self) -> Label:
@@ -226,7 +253,7 @@ class Backend:
             a.mov(RCX, _slot(src.k), w=True)
             a.mov(m, RCX, w=True)
 
-    def binop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def binop(self, op: BinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         if op in SHIFTS:  # x86 masks the count by 31 / 63, as wasm does
             if isinstance(y, Imm):
@@ -240,27 +267,27 @@ class Backend:
                 a.shift(SHIFTS[op], d, None, w=w)
             return
         if isinstance(y, Reg) and y.id == d and not (isinstance(x, Reg) and x.id == d):
-            if op == "sub":
+            if op == B.SUB:
                 self.move(Reg(RCX), y, w)
                 y = Reg(RCX)
             else:  # commutative
                 x, y = y, x
         self.move(dst, x, w)
         imm = _imm32(y, w)
-        if op == "mul":
+        if op == B.MUL:
             if imm is not None:
                 a.imul_imm(d, d, imm, w=w)
             else:
                 a.imul(d, self._rm(y, RCX, w), w=w)
         elif imm is not None:
-            a.alu_imm(op, d, imm, w=w)
+            a.alu_imm(ALU_OF[op], d, imm, w=w)
         else:
-            a.alu(op, d, self._rm(y, RCX, w), w=w)
+            a.alu(ALU_OF[op], d, self._rm(y, RCX, w), w=w)
 
-    def divrem(self, f: Frame, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def divrem(self, f: Frame, op: DivOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         """Explicit checks (D10): the CPU faults on a zero divisor and on INT_MIN / -1."""
         a, w, mask = self.a, wide, M64 if wide else M32
-        signed, rem = op.endswith("_s"), op.startswith("rem")
+        signed, rem = op in DIV_SIGNED, op in DIV_REM
         known = y.value & mask if isinstance(y, Imm) else None
         self.move(Reg(RCX), y, w)
         if not known:
@@ -296,13 +323,13 @@ class Backend:
         if dst.id != res:
             a.mov(dst.id, res, w=w)
 
-    def wide(self, op: str, dst: Slot, args: tuple[Operand, ...]) -> None:
+    def wide(self, op: WideOp, dst: Slot, args: tuple[Operand, ...]) -> None:
         """S0008: add/adc or sub/sbb through rcx with only `mov` between them (LESSONS 1: CF
         carries into the high half; an imm64 goes to rdx by movabs); mul/imul rcx into rdx:rax,
         `y` read first as divrem does (it may be in tos = rax, LESSONS 32). 64-bit forms only."""
         a = self.a
-        if op in ("add128", "sub128"):
-            lo, hi = ("add", "adc") if op == "add128" else ("sub", "sbb")
+        if op == WideOp.ADD128 or op == WideOp.SUB128:
+            lo, hi = ("add", "adc") if op == WideOp.ADD128 else ("sub", "sbb")
             for k, (alu, x, y) in enumerate(((lo, args[0], args[2]), (hi, args[1], args[3]))):
                 if isinstance(x, Imm):
                     a.mov_imm(RCX, x.value, w=True)  # never `xor`: CF is live after the first
@@ -317,16 +344,16 @@ class Backend:
             return
         self.move(Reg(RCX), args[1], True)
         self.move(Reg(RAX), args[0], True)
-        a.unary("imul" if op == "mul_wide_s" else "mul", RCX, w=True)
+        a.unary("imul" if op == WideOp.MUL_WIDE_S else "mul", RCX, w=True)
         a.mov(_slot(dst.k), RAX, w=True)
         a.mov(_slot(dst.k + 1), RDX, w=True)
 
-    def unop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def unop(self, op: UnOp, dst: Reg, x: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
         bits = 64 if w else 32
-        if op in ("clz", "ctz"):  # bsr/bsf leave ZF set and the result undefined on zero
+        if op in CLZ_CTZ:  # bsr/bsf leave ZF set and the result undefined on zero
             src = self._rm(x, RCX, w)
-            if op == "clz":
+            if op == U.CLZ:
                 a.bsr(d, src, w=w)
                 a.mov_imm(RDX, 2 * bits - 1)  # mov: the flags survive
                 a.cmov("e", d, RDX, w=w)
@@ -335,7 +362,7 @@ class Backend:
                 a.bsf(d, src, w=w)
                 a.mov_imm(RDX, bits)
                 a.cmov("e", d, RDX, w=w)
-        elif op == "popcnt":  # SWAR (x86-64-v1 has no popcnt)
+        elif op == U.POPCNT:  # SWAR (x86-64-v1 has no popcnt)
             self.move(dst, x, w)
             k = [0x5555555555555555, 0x3333333333333333, 0x0F0F0F0F0F0F0F0F, 0x0101010101010101]
             if not w:
@@ -359,13 +386,13 @@ class Backend:
             else:
                 a.imul_imm(d, d, k[3])
             a.shift("shr", d, bits - 8, w=w)
-        elif op in ("extend8_s", "extend16_s"):
+        elif op in EXTEND8_16:
             src = self._rm(x, RCX, w)
-            a.movsx(d, src, 8 if op == "extend8_s" else 16, w=w)
-        elif op in ("extend32_s", "extend_i32_s"):
+            a.movsx(d, src, 8 if op == U.EXTEND8_S else 16, w=w)
+        elif op == U.SEXT32:
             a.movsx(d, self._rm(x, RCX, False), 32)
-        else:  # extend_i32_u, wrap: the low 32 bits, zero-extended
-            assert op in ("extend_i32_u", "wrap"), op
+        else:  # the low 32 bits, zero-extended
+            assert op == U.ZEXT32, op
             if isinstance(x, Reg):  # even when x is d: `move` skips that, the upper half must go
                 a.mov(d, x.id, w=False)
             else:
@@ -378,7 +405,7 @@ class Backend:
         else:
             self.a.alu_imm("and", r, k)
 
-    def _cmp(self, cond: str, x: Operand, y: Operand, wide: bool) -> str:
+    def _cmp(self, cond: Cond, x: Operand, y: Operand, wide: bool) -> Cond:
         """Emit the compare (only `mov` may follow before the consumer); the condition to test,
         swapped if the operands were."""
         a, w = self.a, wide
@@ -399,17 +426,17 @@ class Backend:
             a.alu("cmp", lhs, self._rm(y, RDX, w), w=w)
         return cond
 
-    def cmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def cmp_set(self, cond: Cond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         cond = self._cmp(cond, x, y, wide)
         self.a.setcc(CC[cond], dst.id)
         self.a.movzx(dst.id, dst.id, 8)
 
-    def cmp_branch(self, cond: str, x: Operand, y: Operand, label: Label, wide: bool) -> None:
+    def cmp_branch(self, cond: Cond, x: Operand, y: Operand, label: Label, wide: bool) -> None:
         cond = self._cmp(cond, x, y, wide)
         self.a.jcc(CC[cond], label)
 
     def select_cmp(
-        self, cond: str, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
+        self, cond: Cond, x: Operand, y: Operand, wc: bool, dst: Reg, t: Operand, e: Operand,
         wv: bool,
     ) -> None:  # fmt: skip
         """dst = t if (x cond y) else e; both values are already computed (LESSONS 28)."""
@@ -482,9 +509,9 @@ class Backend:
         else:
             self.a.alu_imm("and", r, 0x80000000)
 
-    def fbinop(self, op: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fbinop(self, op: FBinOp, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
-        if op == "copysign":  # bit operations: NaN payloads stay exact
+        if op == FB.COPYSIGN:  # bit operations: NaN payloads stay exact
             self.move(Reg(RCX), y, w)
             self.move(dst, x, w)
             if w:
@@ -495,7 +522,7 @@ class Backend:
             a.alu("or", d, RCX, w=w)
             return
         self._xmm(0, x, w)
-        if op in ("min", "max"):
+        if op in MIN_MAX:
             # wasm: NaN if either is NaN; min(-0, +0) = -0, max = +0. minss/maxss return the
             # second operand in both cases, so equal and unordered take their own paths (the
             # same split as Winch's and Liftoff's x64 lowering).
@@ -504,40 +531,40 @@ class Backend:
             a.ucomis(0, 1, w)
             a.jcc("ne", ordered, short=True)
             a.jcc("p", nan, short=True)
-            a.sse("or" if op == "min" else "and", 0, 1, w)  # equal: only the sign bits differ
+            a.sse("or" if op == FB.MIN else "and", 0, 1, w)  # equal: only the sign bits differ
             a.jmp(done, short=True)
             a.bind(nan)
             a.sse("add", 0, 1, w)  # a quiet NaN from the NaN operand(s)
             a.jmp(done, short=True)
             a.bind(ordered)
-            a.sse(op, 0, 1, w)
+            a.sse(SSE_OF[op], 0, 1, w)
             a.bind(done)
         elif isinstance(y, Slot):
-            a.sse(op, 0, _slot(y.k), w)
+            a.sse(SSE_OF[op], 0, _slot(y.k), w)
         else:
             self._xmm(1, y, w)
-            a.sse(op, 0, 1, w)
+            a.sse(SSE_OF[op], 0, 1, w)
         a.movq_from_xmm(d, 0, w)
 
-    def funop(self, op: str, dst: Reg, x: Operand, wide: bool) -> None:
+    def funop(self, op: FUnOp, dst: Reg, x: Operand, wide: bool) -> None:
         a, d, w = self.a, dst.id, wide
-        if op in ("abs", "neg"):  # bit operations: NaN payloads stay exact
+        if op in ABS_NEG:  # bit operations: NaN payloads stay exact
             self.move(dst, x, w)
             if w:
-                a.bt_imm("btr" if op == "abs" else "btc", d, 63, w=True)
+                a.bt_imm("btr" if op == FU.ABS else "btc", d, 63, w=True)
             else:
                 a.alu_imm(
-                    "and" if op == "abs" else "xor", d, 0x7FFFFFFF if op == "abs" else 1 << 31
+                    "and" if op == FU.ABS else "xor", d, 0x7FFFFFFF if op == FU.ABS else 1 << 31
                 )
             return
-        if op == "sqrt":
+        if op == FU.SQRT:
             self._xmm(0, x, w)
             a.sse("sqrt", 0, 0, w)
             a.movq_from_xmm(d, 0, w)
             return
         self._round(op, d, x, w)
 
-    def _round(self, op: str, d: int, x: Operand, w: bool) -> None:
+    def _round(self, op: FUnOp, d: int, x: Operand, w: bool) -> None:
         """ceil/floor/trunc/nearest without SSE4.1 `round*` (D24). |x| >= 2**52 (2**23 for f32),
         inf and NaN are integral already: x + 0.0 (quiets a NaN). Otherwise trunc goes through
         cvtt + cvtsi; nearest adds and subtracts 2**52 on |x| (rounds to even by MXCSR); the
@@ -557,7 +584,7 @@ class Backend:
             a.alu_imm("cmp", RDX, big_bits)
         big, done = a.label(), a.label()
         a.jcc("ae", big)  # unsigned bit compare: NaN and inf are above 2**52 too
-        if op == "nearest":
+        if op == FU.NEAREST:
             a.movq_to_xmm(1, RDX, w)
             if not w:
                 a.mov_imm(d, big_bits)
@@ -570,12 +597,12 @@ class Backend:
         a.movq_from_xmm(d, 1, w)
         self._sign_only(RCX, w)
         a.alu("or", d, RCX, w=w)
-        if op in ("floor", "ceil"):
+        if op == FU.FLOOR or op == FU.CEIL:
             a.movq_to_xmm(1, d, w)
             a.ucomis(1, 0, w)  # trunc(x) vs x
-            a.jcc("be" if op == "floor" else "ae", done)
+            a.jcc("be" if op == FU.FLOOR else "ae", done)
             self._kxmm(2, 1.0, w)
-            a.sse("sub" if op == "floor" else "add", 1, 2, w)
+            a.sse("sub" if op == FU.FLOOR else "add", 1, 2, w)
             a.movq_from_xmm(d, 1, w)
         a.jmp(done)
         a.bind(big)
@@ -584,39 +611,37 @@ class Backend:
         a.movq_from_xmm(d, 0, w)
         a.bind(done)
 
-    def fcmp_set(self, cond: str, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
+    def fcmp_set(self, cond: FCond, dst: Reg, x: Operand, y: Operand, wide: bool) -> None:
         """ucomis: unordered sets ZF PF CF, so lt/le are gt/ge swapped (above/above-or-equal are
         false on NaN), eq needs PF clear and ne is true on PF."""
         a, d, w = self.a, dst.id, wide
-        if cond in ("lt", "le"):
-            x, y, cond = y, x, "gt" if cond == "lt" else "ge"
+        if cond == FCond.LT or cond == FCond.LE:
+            x, y, cond = y, x, FCond.GT if cond == FCond.LT else FCond.GE
         self._xmm(0, x, w)
         if isinstance(y, Slot):
             a.ucomis(0, _slot(y.k), w)
         else:
             self._xmm(1, y, w)
             a.ucomis(0, 1, w)
-        a.setcc({"eq": "e", "ne": "ne", "gt": "a", "ge": "ae"}[cond], d)
+        a.setcc(FCC[cond], d)
         a.movzx(d, d, 8)
-        if cond in ("eq", "ne"):  # only mov/movzx between ucomis and the cmov (LESSONS 1)
-            a.mov_imm(RCX, int(cond == "ne"))
+        if cond == FCond.EQ or cond == FCond.NE:  # only mov/movzx between ucomis and the cmov
+            a.mov_imm(RCX, int(cond == FCond.NE))  # (LESSONS 1)
             a.cmov("p", d, RCX)
 
-    def convert(self, f: Frame, op: str, dst: Reg, x: Operand) -> None:
+    def convert(self, f: Frame, op: Conv, dst: Reg, x: Operand) -> None:
         a, d = self.a, dst.id
-        rt, name = op.split(".")
-        parts = name.split("_")
-        if parts[0] == "trunc":
-            sat = parts[1] == "sat"
-            self._trunc(f, d, x, parts[-2] == "f64", rt == "i64", parts[-1] == "s", sat)
+        rt, src, signed, sat = CONV[op]
+        if rt == I32 or rt == I64:  # trunc, trunc_sat
+            self._trunc(f, d, x, src == F64, rt == I64, signed, sat)
             return
-        double = rt == "f64"
-        if parts[0] in ("demote", "promote"):
+        double = rt == F64
+        if src != I32 and src != I64:  # demote, promote
             self._xmm(0, x, not double)
             a.cvtff(0, 0, not double)
             a.movq_from_xmm(d, 0, double)
             return
-        src64, signed = parts[1] == "i64", parts[2] == "s"
+        src64 = src == I64
         self.move(Reg(RCX), x, src64)  # an i32 is zero-extended: its 64-bit value is unsigned
         if not src64:  # i32_s converts the 32-bit register, i32_u the zero-extended 64-bit one
             self._cvtsi(0, RCX, double, not signed)
@@ -832,11 +857,11 @@ class Backend:
         a.jcc("b", label)
         return dst
 
-    def ll_jcmp(self, cond: str, x: int, y: int | Mem, label: Label) -> None:
+    def ll_jcmp(self, cond: Cond, x: int, y: int | Mem, label: Label) -> None:
         self.a.alu("cmp", x, y, w=True)
         self.a.jcc(CC[cond], label)
 
-    def ll_jcmp_imm(self, cond: str, x: int | Mem, v: int, label: Label) -> None:
+    def ll_jcmp_imm(self, cond: Cond, x: int | Mem, v: int, label: Label) -> None:
         """x cond v, 0 <= v < 2**64: `cmp x, imm32` for v < 2**31, else through rdx."""
         if v < 1 << 31:
             self.a.alu_imm("cmp", x, v, w=True)
@@ -988,6 +1013,13 @@ class Backend:
         """dst = the address of context word `word` (a function record: `ref.func`)."""
         self.a.lea(dst.id, Mem(R15, 8 * word))
 
+    def func_type(self, dst: Reg, rec: Operand) -> None:
+        """dst = the canonical type id of the function record `rec` (its word 1; S0013 5.6)."""
+        if not isinstance(rec, Reg):
+            self.move(dst, rec, True)
+            rec = dst
+        self.a.mov(dst.id, Mem(rec.id, 8), w=True)
+
     def ctx_store(self, word: int, src: Operand, indirect: bool) -> None:
         r = self._rm(src, RDX, True)
         if not isinstance(r, int):
@@ -1138,13 +1170,20 @@ class Backend:
         self._copy(8)
 
     # ---------------------------------------------------------------- calls
-    def _call(self, f: Frame | None, target: Label | Mem, misaligned: Label | None = None) -> None:
+    def _call(
+        self, f: Frame | None, target: Label | int | Mem, misaligned: Label | None = None
+    ) -> None:
         """`call target`; a `check_align` build first jumps to `misaligned` (default: the frame's
         MISALIGNED stub) if rsp % 16 != 0."""
         if self.check_align:
             self.a.test_imm(RSP, 15)
             self.a.jcc("ne", misaligned or self._stub(cast(Frame, f), STATUS_MISALIGNED))
         self.a.call(target)
+
+    def _site(self, ret_at: int) -> None:
+        """Record the call just emitted: the return address's offset, and where this frame's
+        own return address is (`ret_at`) and the caller's rsp (`up`), from rsp at the call."""
+        self.sites.append((len(self.a.buf), ret_at, ret_at + 8))
 
     def call_direct(self, f: Frame, label: Label, shift_slots: int) -> None:
         """The callee's frame starts `shift_slots` above ours (frame overlap: its arguments are
@@ -1153,6 +1192,7 @@ class Backend:
         if shift_slots:
             a.lea(R12, Mem(R12, 8 * shift_slots))
         self._call(f, label)
+        self._site(8 * (len(f.pins) + f.pad))
         if shift_slots:
             a.lea(R12, Mem(R12, -8 * shift_slots))
         a.test(RAX, RAX)
@@ -1179,11 +1219,45 @@ class Backend:
         self.a.jcc("e", self._stub(f, TrapCode.NULL_REFERENCE))
 
     def _call_record(self, f: Frame, shift_slots: int) -> None:
-        """Call the record in rdx on its own context: r15 is saved on the native stack (with a
-        pad: 16-byte alignment holds), r13/r14 come from the callee's context and are reloaded
-        from ours after. As Wasmtime's `call_indirect` lowering (a funcref is a pointer to
-        `{code, type, vmctx}`; crates/cranelift/src/func_environ.rs), written anew."""
+        """Call the record in rdx; the callee's frame `shift_slots` above ours. Three call sites,
+        one map (the core gives each site the map of its call). A compiler may bypass the C entry
+        for callees it recognises as its own (S0015 "The C entry and the function record", D71):
+        * Our own context: its body, right after its 16-byte C entry, as `call_direct` calls
+          (pins, r12-r15 and memory 0's registers are the callee's to keep), so recursion
+          through our own table costs no more native stack than a direct call.
+        * Another context of this compiler (its HOST_BRIDGE word, this compiler's private
+          bridge, is ours): its body on its context, as before S0015: r15 saved with a pad
+          (16-byte alignment holds), r13/r14 the callee's, ours reloaded after.
+        * A context of another compiler: its C entry (S0015: SysV on every OS, `int32_t
+          code(rdi = context, rsi = frame)`). The pool registers a C entry may clobber are saved
+          for every frame above (any may be a pin; LESSONS 2), r12-r15 the C entry keeps. They
+          are restored and memory 0's registers reloaded (the callee may have grown an imported
+          memory) before the status is tested: a landing pad or this frame's unwind finds the
+          pins back on every path (S0015 A3).
+        As Wasmtime's `call_indirect` lowering (a funcref is a pointer to `{code, type, vmctx}`;
+        crates/cranelift/src/func_environ.rs, which also calls a same-instance callee without a
+        trampoline), written anew."""
         a = self.a
+        other, foreign, reload, done = a.label(), a.label(), a.label(), a.label()
+        a.alu("cmp", R15, Mem(RDX, 16), w=True)
+        a.jcc("ne", other)
+        a.mov(RCX, Mem(RDX), w=True)
+        a.alu_imm("add", RCX, 16, w=True)
+        if shift_slots:
+            a.lea(R12, Mem(R12, 8 * shift_slots))
+        self._call(f, RCX)
+        self._site(8 * (len(f.pins) + f.pad))
+        if shift_slots:
+            a.lea(R12, Mem(R12, -8 * shift_slots))
+        a.jmp(done)
+        a.bind(other)
+        a.mov(RCX, Mem(RDX, 16), w=True)
+        a.mov(RCX, Mem(RCX, 8 * HOST_BRIDGE), w=True)
+        a.alu("cmp", RCX, Mem(R15, 8 * HOST_BRIDGE), w=True)
+        a.jcc("ne", foreign)
+        if self.check_align:  # before the pushes, as on the C path: no stub unwinds them
+            a.test_imm(RSP, 15)
+            a.jcc("ne", self._stub(f, STATUS_MISALIGNED))
         if shift_slots:
             a.lea(R12, Mem(R12, 8 * shift_slots))
         a.push(R15)
@@ -1191,15 +1265,88 @@ class Backend:
         a.mov(R15, Mem(RDX, 16), w=True)
         a.mov(R13, Mem(R15, MEM0), w=True)
         a.mov(R14, Mem(R15, MEM0 + 8), w=True)
-        self._call(f, Mem(RDX))
+        a.mov(RCX, Mem(RDX), w=True)
+        a.alu_imm("add", RCX, 16, w=True)
+        a.call(RCX)  # aligned: checked above, the two pushes keep rsp mod 16
+        self._site(8 * (len(f.pins) + f.pad) + 16)  # r15 and its pad
         a.alu_imm("add", RSP, 8, w=True)
         a.pop(R15)
-        a.mov(R13, Mem(R15, MEM0), w=True)
-        a.mov(R14, Mem(R15, MEM0 + 8), w=True)
         if shift_slots:
             a.lea(R12, Mem(R12, -8 * shift_slots))
-        a.test(RAX, RAX)
+        a.jmp(reload)
+        a.bind(foreign)
+        if self.check_align:  # before the pushes, which keep rsp mod 16: no stub unwinds them
+            a.test_imm(RSP, 15)
+            a.jcc("ne", self._stub(f, STATUS_MISALIGNED))
+        for r in POOL_VOLATILE:
+            a.push(r)  # six: rsp stays 0 mod 16
+        a.mov(RDI, Mem(RDX, 16), w=True)
+        a.lea(RSI, Mem(R12, 8 * shift_slots))
+        a.call(Mem(RDX))
+        self._site(8 * (len(f.pins) + f.pad + len(POOL_VOLATILE)))
+        for r in reversed(POOL_VOLATILE):
+            a.pop(r)
+        a.bind(reload)
+        a.mov(R13, Mem(R15, MEM0), w=True)
+        a.mov(R14, Mem(R15, MEM0 + 8), w=True)
+        a.bind(done)
+        a.test(RAX, RAX)  # 32 bits: the upper half of rax is undefined after a C entry
         a.jcc("ne", f.error)
+
+    def c_entry(self) -> int:
+        """The C entry of the body (or host thunk) that follows, 16 bytes (S0015 Q1 (a)):
+        `endbr64; lea rdx, [rip + 5]; jmp centry`, rdx = the body. Returns its offset."""
+        a = self.a
+        at = len(a.buf)
+        a.endbr64()
+        a.buf += b"\x48\x8d\x15" + (5).to_bytes(4, "little")  # lea rdx, [rip + 5]: the body
+        a.jmp(self._centry)  # rel32
+        assert len(a.buf) - at == 16
+        return at
+
+    def c_entry_shared(self) -> int:
+        """The module's C entry part after the last body: `int32_t (rdi = ctx, rsi = frame,
+        rdx = body)` in SysV. Saves r12-r15 (rbx and rbp every body keeps), sets up this
+        compiler's registers and calls the body: a site with shift 0 and no map. A body that
+        returns the private HOP status left a tail call into another context (rdx = the
+        record): r12-r15 are put back and the record's C entry is jumped to, with this C entry's
+        return address (a C sibling call, S0015 form 2b). Every other status is returned as it
+        is. Returns the number of sites it recorded."""
+        a = self.a
+        hop = a.label()
+        a.bind(self._centry)
+        for r in (R12, R13, R14, R15):
+            a.push(r)
+        a.alu_imm("sub", RSP, 8, w=True)  # 8 mod 16 on entry: 0 mod 16 at the call
+        a.mov(R15, RDI, w=True)
+        a.mov(R12, RSI, w=True)
+        a.mov(R13, Mem(R15, MEM0), w=True)
+        a.mov(R14, Mem(R15, MEM0 + 8), w=True)
+        bad = a.label()  # a check_align build: no frame here, the C entry returns the status
+        self._call(None, RDX, bad)
+        a.bind(self._centry_ret)
+        self._site(40)
+        a.alu_imm("cmp", RAX, HOP)  # 32 bits
+        a.jcc("e", hop, short=True)
+        a.alu_imm("add", RSP, 8, w=True)
+        for r in (R15, R14, R13, R12):
+            a.pop(r)
+        a.ret()
+        a.bind(hop)
+        a.mov(RDI, Mem(RDX, 16), w=True)
+        a.mov(RSI, R12, w=True)
+        a.alu_imm("add", RSP, 8, w=True)
+        for r in (R15, R14, R13, R12):
+            a.pop(r)
+        a.jmp(Mem(RDX))
+        if self.check_align:
+            a.bind(bad)
+            a.mov_imm(RAX, STATUS_MISALIGNED)
+            a.alu_imm("add", RSP, 8, w=True)
+            for r in (R15, R14, R13, R12):
+                a.pop(r)
+            a.ret()
+        return 1
 
     def call_indirect(
         self, f: Frame, table: int, sig: int, index: Operand, shift_slots: int, *, a64: bool
@@ -1249,14 +1396,26 @@ class Backend:
         self.a.jmp(label)
 
     def _tail_record(self) -> None:
-        """Jump to the record in rdx: directly on our context, else through the tail_switch
-        trampoline (abi.py, D30), which restores the context our caller expects."""
+        """Jump to the record in rdx (S0015 "Tail calls across the boundary"). Our context: its
+        body, right after its 16-byte C entry. Another context: if our return address is this
+        module's C entry, we were entered through the boundary and owe our caller nothing of our
+        convention, so we return the private HOP status to it and it jumps to the record's C
+        entry (a later hop: every `ret` matches its `call`); else the first hop through
+        tail_switch (abi.py), which saves the pool for our caller and calls the C entry."""
         a = self.a
+        other, first = a.label(), a.label()
         a.alu("cmp", R15, Mem(RDX, 16), w=True)
-        other = a.label()
         a.jcc("ne", other, short=True)
-        a.jmp(Mem(RDX))
+        a.mov(RCX, Mem(RDX), w=True)
+        a.alu_imm("add", RCX, 16, w=True)
+        a.jmp(RCX)
         a.bind(other)
+        a.lea_label(RCX, self._centry_ret)
+        a.alu("cmp", RCX, Mem(RSP), w=True)
+        a.jcc("ne", first, short=True)
+        a.mov_imm(RAX, HOP)
+        a.ret()
+        a.bind(first)
         a.jmp(Mem(R15, 8 * TAIL_SWITCH))
 
     def tail_indirect(
@@ -1277,17 +1436,19 @@ class Backend:
         self._tail_record()
 
     def host_thunk(self, word: int) -> int:
-        """The code address a function record of an imported function points to: called like a
-        wasm function (frame in r12, context in r15), it calls the import in context word `word`
-        through the host bridge with its frame as the slots and returns the bridge's status."""
+        """The C entry a function record of an imported function points to (S0015), then its
+        body: called like a wasm function (frame in r12, context in r15), it calls the import in
+        context word `word` through the host bridge with its frame as the slots and returns the
+        bridge's status. Returns the C entry's offset."""
         a = self.a
-        at = len(a.buf)
+        at = self.c_entry()
         a.endbr64()  # reached through `call [record]`
         a.alu_imm("sub", RSP, 8, w=True)  # rsp = 8 mod 16 on entry: aligned for the bridge
         a.mov(RDX, R12, w=True)
         a.mov_imm(RAX, word)
         bad = a.label()  # no frame here: a misaligned call returns the status itself
         self._call(None, Mem(R15, 8 * HOST_BRIDGE), bad)
+        self._site(8)
         a.alu_imm("add", RSP, 8, w=True)
         a.mov(R13, Mem(R15, MEM0), w=True)  # as a tail-call target it returns to a caller that
         a.mov(R14, Mem(R15, MEM0 + 8), w=True)  # does not reload them (memory.grow may have run)
@@ -1306,6 +1467,7 @@ class Backend:
         a.lea(RDX, Mem(R12, 8 * slot))
         a.mov_imm(RAX, word)
         self._call(f, Mem(R15, 8 * HOST_BRIDGE))
+        self._site(8 * (len(f.pins) + f.pad))
         a.mov(R13, Mem(R15, MEM0), w=True)  # memory.grow may have run
         a.mov(R14, Mem(R15, MEM0 + 8), w=True)
         a.test(RAX, RAX)
@@ -1313,61 +1475,11 @@ class Backend:
 
     # ---------------------------------------------------------------- exceptions (S0012)
     # At a landing pad the status is in eax and only pins are live (every exception arrives at a
-    # call site); these use rcx/rdx and keep eax. The pending word is read again by each method
-    # (cold code): no register the core could name is free there.
+    # call site); `landing` keeps eax. `throw` and the clauses are lowered in the core (D63).
     def landing(self, f: Frame, pad: Label, outer: Label) -> None:
         self.a.bind(pad)
         self.a.alu_imm("cmp", RAX, STATUS_EXCEPTION)
         self.a.jcc("ne", outer)
-
-    def _exn(self) -> None:
-        self.a.mov(RCX, Mem(R15, 8 * EXCEPTION), w=True)
-        self.a.mov(RCX, Mem(RCX), w=True)  # the object: {tag identity, payload words...}
-
-    def exn_load(self, dst: Slot) -> None:
-        self._exn()
-        self.a.mov(_slot(dst.k), RCX, w=True)
-
-    def exn_match(self, word: int, miss: Label) -> None:
-        self._exn()
-        self.a.mov(RCX, Mem(RCX), w=True)
-        self.a.alu("cmp", RCX, Mem(R15, 8 * word), w=True)
-        self.a.jcc("ne", miss)
-
-    def exn_field(self, dst: Slot, k: int) -> None:
-        self._exn()
-        self.a.mov(RDX, Mem(RCX, 8 + 8 * k), w=True)
-        self.a.mov(_slot(dst.k), RDX, w=True)
-
-    def throw(self, f: Frame, word: int, base: int, n: int) -> None:
-        """A new object {tag identity (context word `word`), slots base..base+n} bumped from the
-        store's arena chunk, made the pending exception: status 14 to `f.error`, no Python. A full
-        chunk: the refill service through the bridge (slot base+n = the words needed), then
-        again. Writes rax, rcx, rdx."""
-        a, size = self.a, 8 * (1 + n)
-        again, refill = a.label(), a.label()
-        a.bind(again)
-        a.mov(RCX, Mem(R15, 8 * ARENA_CURSOR), w=True)
-        a.mov(RAX, Mem(RCX), w=True)  # the object
-        a.lea(RDX, Mem(RAX, size))
-        a.mov(RCX, Mem(R15, 8 * ARENA_LIMIT), w=True)
-        a.alu("cmp", RDX, Mem(RCX), w=True)
-        a.jcc("a", refill)
-        a.mov(RCX, Mem(R15, 8 * ARENA_CURSOR), w=True)
-        a.mov(Mem(RCX), RDX, w=True)
-        a.mov(RCX, Mem(R15, 8 * word), w=True)
-        a.mov(Mem(RAX), RCX, w=True)
-        for k in range(n):  # word for word: a v128 is its two slots, low half first
-            a.mov(RCX, _slot(base + k), w=True)
-            a.mov(Mem(RAX, 8 + 8 * k), RCX, w=True)
-        a.mov(RCX, Mem(R15, 8 * EXCEPTION), w=True)
-        a.mov(Mem(RCX), RAX, w=True)
-        a.mov_imm(RAX, STATUS_EXCEPTION)
-        a.jmp(f.error)
-        a.bind(refill)  # after a jmp: no fall-through path runs this
-        a.mov_imm(_slot(base + n), 1 + n, w=True)
-        self.call_host(f, EXN_REFILL, base + n)
-        a.jmp(again)
 
     def throw_ref(self, f: Frame, x: Operand) -> None:
         """Null traps (NULL_REFERENCE, not catchable); else the object becomes the one in flight."""
