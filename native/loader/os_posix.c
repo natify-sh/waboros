@@ -221,27 +221,48 @@ int os_stack_bounds(uint64_t *lo, uint64_t *hi) {
 #endif
 }
 
-/* ---------------------------------------------------------------- the guard handler (S0017 step 4a)
+/* ---------------------------------------------------------------- the guard handler (S0017 steps 4a, 7b)
  * S0006's contract in C, after common/guard.py and x86_64/abi.py `fault_handler` (the oracle). The
  * registry it reads is guard.c's (shared with os_windows.c since step 8b). The handler takes no lock,
  * allocates nothing and calls only guard_claim, the previous handler, `sigaction`, `pthread_sigmask`
  * and `raise` (async-signal-safe). Linux glibc x86-64 (step 4a) and aarch64 (step 6a: the PC is
- * `uc_mcontext.pc`, as aarch64/abi.py `fault_handler`; the fault address `si_addr` on both). */
-#if defined(WABOROS_HANDLER) && defined(__linux__)
+ * `uc_mcontext.pc`, as aarch64/abi.py `fault_handler`) take SIGSEGV. macOS x86-64 and arm64 (step 7b,
+ * Decision 13 (5)) take SIGSEGV and SIGBUS, both or neither: xnu turns a fault on a PROT_NONE page (the
+ * guard) into SIGBUS (bsd/uxkern/ux_exception.c; guard.py `SIGNALS`); the PC is behind the
+ * `uc_mcontext` pointer, `__ss.__rip` or `arm_thread_state64_get_pc`/`_set_pc_fptr`
+ * (<mach/arm/thread_status.h>), as the abi.py handlers with `darwin`. The fault address is `si_addr`. */
+#if defined(WABOROS_HANDLER) && (defined(__linux__) || defined(__APPLE__))
 #include <dlfcn.h>
 #include <errno.h>
 #include <signal.h>
-#include <ucontext.h>
 
 #define NONCHAINING 8
-#ifdef __x86_64__
-#define PC(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
-typedef greg_t pc_t;
-#else
-#define PC(uc) ((uc)->uc_mcontext.pc)
-typedef unsigned long long pc_t;
+#ifdef __APPLE__
+#if defined(__aarch64__)
+#include <mach/arm/thread_status.h>
 #endif
-static struct sigaction prev; /* written before ours is installed, then only read */
+static const int SIGS[] = {SIGSEGV, SIGBUS};
+#else
+#include <ucontext.h>
+static const int SIGS[] = {SIGSEGV};
+#endif
+#define NSIGS (sizeof SIGS / sizeof SIGS[0])
+#if defined(__APPLE__) && defined(__x86_64__)
+static uint64_t get_pc(const ucontext_t *uc) { return (uint64_t)uc->uc_mcontext->__ss.__rip; }
+static void set_pc(ucontext_t *uc, uint64_t to) { uc->uc_mcontext->__ss.__rip = to; }
+#elif defined(__APPLE__) /* an arm64 (not arm64e) process: the pc is unsigned (aarch64/abi.py) */
+static uint64_t get_pc(const ucontext_t *uc) { return (uint64_t)arm_thread_state64_get_pc(uc->uc_mcontext->__ss); }
+static void set_pc(ucontext_t *uc, uint64_t to) {
+	arm_thread_state64_set_pc_fptr(uc->uc_mcontext->__ss, (void (*)(void))(uintptr_t)to);
+}
+#elif defined(__x86_64__)
+static uint64_t get_pc(const ucontext_t *uc) { return (uint64_t)uc->uc_mcontext.gregs[REG_RIP]; }
+static void set_pc(ucontext_t *uc, uint64_t to) { uc->uc_mcontext.gregs[REG_RIP] = (greg_t)to; }
+#else
+static uint64_t get_pc(const ucontext_t *uc) { return (uint64_t)uc->uc_mcontext.pc; }
+static void set_pc(ucontext_t *uc, uint64_t to) { uc->uc_mcontext.pc = to; }
+#endif
+static struct sigaction prev[NSIGS]; /* per signal of SIGS: written before ours is installed, then only read */
 static int installed;
 static struct {
 	uintptr_t base;
@@ -258,16 +279,21 @@ static size_t nimages;
 #if defined(__clang__)
 __attribute__((no_sanitize("function")))
 #endif
-static void chain(int sig, siginfo_t *si, void *uc) {
+static void chain(int sig, siginfo_t *si, void *uc, const struct sigaction *p) {
 	int e = errno;
-	if (prev.sa_handler == SIG_DFL || prev.sa_handler == SIG_IGN) {
-		sigaction(sig, &prev, NULL); /* a fault recurs under it; a sent signal does not (LESSONS 46) */
+	if (p->sa_handler == SIG_DFL || p->sa_handler == SIG_IGN) {
+		sigaction(sig, p, NULL); /* a fault recurs under it; a sent signal does not (LESSONS 46) */
+#ifdef __APPLE__
+		(void)si;
+		raise(sig); /* si_code does not tell a sent signal (LESSONS 57): always; a fault ends from it */
+#else
 		if (si->si_code <= 0) raise(sig);
+#endif
 	} else {
-		sigset_t old, add = prev.sa_mask, me;
+		sigset_t old, add = p->sa_mask, me;
 		sigemptyset(&me);
 		sigaddset(&me, sig);
-		if ((unsigned)prev.sa_flags & (unsigned)SA_RESETHAND) { /* 0x80000000: an int flag in an unsigned constant */
+		if ((unsigned)p->sa_flags & (unsigned)SA_RESETHAND) { /* 0x80000000: an int flag in an unsigned constant */
 			struct sigaction dfl;
 			memset(&dfl, 0, sizeof dfl);
 			sigemptyset(&dfl.sa_mask);
@@ -275,10 +301,10 @@ static void chain(int sig, siginfo_t *si, void *uc) {
 			sigaction(sig, &dfl, NULL);
 		}
 		pthread_sigmask(SIG_BLOCK, &add, &old);
-		if (prev.sa_flags & SA_NODEFER) pthread_sigmask(SIG_UNBLOCK, &me, NULL);
+		if (p->sa_flags & SA_NODEFER) pthread_sigmask(SIG_UNBLOCK, &me, NULL);
 		errno = e;
-		if (prev.sa_flags & SA_SIGINFO) prev.sa_sigaction(sig, si, uc);
-		else prev.sa_handler(sig);
+		if (p->sa_flags & SA_SIGINFO) p->sa_sigaction(sig, si, uc);
+		else p->sa_handler(sig);
 		e = errno;
 		pthread_sigmask(SIG_SETMASK, &old, NULL);
 	}
@@ -287,18 +313,34 @@ static void chain(int sig, siginfo_t *si, void *uc) {
 
 static void handler(int sig, siginfo_t *si, void *ctx) {
 	ucontext_t *uc = (ucontext_t *)ctx;
-	if (si->si_code > 0) { /* kernel-generated: a kill/raise is never ours */
-		uint64_t to = guard_claim((uint64_t)PC(uc), (uint64_t)(uintptr_t)si->si_addr);
+	size_t i;
+	if (si->si_code > 0) { /* kernel-generated on Linux: a kill/raise is never ours (Darwin: always > 0) */
+		uint64_t to = guard_claim(get_pc(uc), (uint64_t)(uintptr_t)si->si_addr);
 		if (to) {
-			PC(uc) = (pc_t)to; /* nothing else changes */
+			set_pc(uc, to); /* nothing else changes */
 			return;
 		}
 	}
-	chain(sig, si, ctx);
+	for (i = 0; i + 1 < NSIGS && SIGS[i] != sig; i++) {}
+	chain(sig, si, ctx, &prev[i]);
 }
 
 static void say(char *why, size_t n, const char *s) {
 	if (why && n) snprintf(why, n, "%s", s);
+}
+
+/* every previous action read, then ours set on each signal; nothing half-installed (a retry would
+ * chain to itself), as guard.py's install */
+static int set_all(const struct sigaction *act) {
+	size_t i, k;
+	for (i = 0; i < NSIGS; i++)
+		if (sigaction(SIGS[i], NULL, &prev[i])) return -1;
+	for (i = 0; i < NSIGS; i++)
+		if (sigaction(SIGS[i], act, NULL)) {
+			for (k = 0; k < i; k++) sigaction(SIGS[k], &prev[k], NULL);
+			return -1;
+		}
+	return 0;
 }
 
 int os_guard_install(char *why, size_t n) {
@@ -313,7 +355,7 @@ int os_guard_install(char *why, size_t n) {
 		if (guard_init()) {
 			say(why, n, "out of memory (the guard registry)");
 			r = -1;
-		} else if (sigaction(SIGSEGV, NULL, &prev) || sigaction(SIGSEGV, &act, NULL)) {
+		} else if (set_all(&act)) {
 			say(why, n, "sigaction failed");
 			r = -1;
 		} else {
@@ -324,7 +366,7 @@ int os_guard_install(char *why, size_t n) {
 	return r;
 }
 
-int os_guard_broken(char *why, size_t n) {
+static int broken_on(int sig, char *why, size_t n) {
 	struct sigaction cur;
 	Dl_info di;
 	void (*h)(int, siginfo_t *, void *);
@@ -332,17 +374,13 @@ int os_guard_broken(char *why, size_t n) {
 	size_t i;
 	int r = 0;
 	const char *reason = NULL;
-	if (!installed) {
-		say(why, n, "not installed");
-		return 1;
-	}
-	if (sigaction(SIGSEGV, NULL, &cur)) {
+	if (sigaction(sig, NULL, &cur)) {
 		say(why, n, "sigaction failed");
 		return 1;
 	}
 	if ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == handler) return 0;
 	if (cur.sa_handler == SIG_DFL || cur.sa_handler == SIG_IGN) {
-		say(why, n, "SIGSEGV reset to SIG_DFL/SIG_IGN");
+		say(why, n, sig == SIGSEGV ? "SIGSEGV reset to SIG_DFL/SIG_IGN" : "SIGBUS reset to SIG_DFL/SIG_IGN");
 		return 1;
 	}
 	h = cur.sa_sigaction; /* the same word as sa_handler */
@@ -361,6 +399,18 @@ int os_guard_broken(char *why, size_t n) {
 		else snprintf(why, n, "a handler of a non-chaining image above ours: %s", di.dli_fname ? di.dli_fname : "?");
 	}
 	return r;
+}
+
+/* each signal ours takes (S0017 "The guard handler", `broken`; Darwin: either signal breaks it) */
+int os_guard_broken(char *why, size_t n) {
+	size_t i;
+	if (!installed) {
+		say(why, n, "not installed");
+		return 1;
+	}
+	for (i = 0; i < NSIGS; i++)
+		if (broken_on(SIGS[i], why, n)) return 1;
+	return 0;
 }
 
 int waboros_guard_nonchaining(const void *addr, const char *reason) {

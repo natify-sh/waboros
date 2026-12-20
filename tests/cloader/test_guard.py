@@ -9,7 +9,9 @@ us. The C handler runs on Linux glibc x86-64 (step 4a) and, by default since A8,
 aarch64 (step 6a); on Windows x64 and ARM64 (step 8b, a vectored handler; by default since
 Decision 12 (8)): both install orders with nested calls, faulthandler enabled after ours (in front
 of it, reporting the guard fault, which is still a trap: Decision 12 (3)), a foreign fault reaching
-ctypes' own `__except`. Elsewhere these skip."""
+ctypes' own `__except`. On macOS x86-64 and arm64 (step 7b, SIGSEGV and SIGBUS; built with
+WABOROS_GUARD until step 7c): the POSIX cases, with both signals where the installed handler is
+checked. Elsewhere these skip."""
 
 import os
 import subprocess
@@ -84,11 +86,20 @@ for name, i in insts.items():
     print(name, i("f", 65536), i("f", 8), i("g", 65533, 65535), flush=True)
 from waboros.targets.jit.common import guard
 if sys.platform != "win32":  # no action to read on Windows: the vectored list is not visible
-    cur = guard._Sigaction()
-    guard._handler["sigaction"](signal.SIGSEGV, None, ctypes.byref(cur))
-    print("top", "python" if cur.handler == guard._handler["addr"] else "other")
+    tops = set()
+    for sig in guard.SIGNALS:  # SIGSEGV; and SIGBUS on macOS: the same handler on top of each
+        cur = guard._Sigaction()
+        guard._handler["sigaction"](sig, None, ctypes.byref(cur))
+        tops.add("python" if cur.handler == guard._handler["addr"] else "other")
+    print("top", *sorted(tops))
 """
 WIN = sys.platform == "win32"
+DARWIN = sys.platform == "darwin"
+SIGNALS = ["SIGSEGV", "SIGBUS"] if DARWIN else ["SIGSEGV"]  # the handlers' (S0017 Decision 13)
+# a PROT_NONE page of libc's mmap (MAP_PRIVATE | MAP_ANON on macOS), read: SIGBUS there (xnu)
+_PROT_NONE = ("m = ctypes.CDLL(None).mmap\nm.restype = ctypes.c_void_p\nI = ctypes.c_int\n"
+              "m.argtypes = [ctypes.c_void_p, ctypes.c_size_t, I, I, I, ctypes.c_long]\n"
+              "ctypes.string_at(m(None, 1 << 16, 0, 0x1002, -1, 0))")  # fmt: skip
 posix = pytest.mark.skipif(WIN, reason="signals: POSIX (Windows: the cases below)")
 windows = pytest.mark.skipif(not WIN, reason="the vectored handler (S0017 step 8b)")
 
@@ -136,26 +147,36 @@ def test_faulthandler_after_the_c_install_breaks_the_chain() -> None:
 
 
 @posix
-def test_sig_dfl_set_in_a_host_function_fails_that_call_and_the_next() -> None:
+@pytest.mark.parametrize("sig", SIGNALS)
+def test_sig_dfl_set_in_a_host_function_fails_that_call_and_the_next(sig: str) -> None:
     body = ("i = c_loader(lambda a: [])\n"
-            "HOOK = lambda: signal.signal(signal.SIGSEGV, signal.SIG_DFL)\n"
+            f"HOOK = lambda: signal.signal(signal.{sig}, signal.SIG_DFL)\n"
             "print(i('g', 65536, 0))\nHOOK = None\nprint(i('f', 65536))\n")  # fmt: skip
     p = _child(body)
     assert p.returncode == 0, p
     during, after = p.stdout.splitlines()
-    assert during.startswith("error 13 the guard-page fault handler") and "SIG_DFL" in during, p
-    assert after.startswith("error 17 the guard-page fault handler") and "SIG_DFL" in after, p
+    assert during.startswith("error 13 the guard-page fault handler"), p
+    assert after.startswith("error 17 the guard-page fault handler"), p
+    assert during.endswith(f"({sig} reset to SIG_DFL/SIG_IGN)") and after.endswith(during[9:]), p
+
+
+_KILL = "os.kill(os.getpid(), signal.%s)"
+_FAULTS = [pytest.param("ctypes.string_at(16)", -11, id="null"),
+           pytest.param(_KILL % "SIGSEGV", -11, id="kill-segv")]  # fmt: skip
+if DARWIN:
+    _FAULTS += [pytest.param(_PROT_NONE, -10, id="prot-none"),
+                pytest.param(_KILL % "SIGBUS", -10, id="kill-bus")]  # fmt: skip
 
 
 @posix
 @pytest.mark.parametrize("fh", [False, True], ids=["plain", "faulthandler"])
-@pytest.mark.parametrize("fault", ["ctypes.string_at(16)", "os.kill(os.getpid(), signal.SIGSEGV)"])
-def test_a_foreign_fault_behaves_as_without_us(fault: str, fh: bool) -> None:
+@pytest.mark.parametrize(("fault", "status"), _FAULTS)
+def test_a_foreign_fault_behaves_as_without_us(fault: str, status: int, fh: bool) -> None:
     body = f"i = c_loader(cb('c'))\nprint(i('f', 65536), flush=True)\n{fault}\n"
     p = _child(body, faulthandler=fh)
-    assert p.returncode == -11 and p.stdout == "trap 2\n", p
+    assert p.returncode == status and p.stdout == "trap 2\n", p
     if fh:  # faulthandler, enabled before us, still reports the foreign fault
-        assert "Segmentation fault" in p.stderr, p
+        assert ("Segmentation fault" if status == -11 else "Bus error") in p.stderr, p
 
 
 @windows

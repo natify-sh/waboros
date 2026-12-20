@@ -1033,8 +1033,8 @@ instance's roots registered (B6).
     `pc` (Linux), `__ss.__rip` or `arm_thread_state64_get_pc` (macOS), `Rip` or `Pc` (Windows);
   * the fault address inside a registered reservation.
   Recovery sets the PC to `code + resume_offset` and nothing else (Windows:
-  `EXCEPTION_CONTINUE_EXECUTION`; macOS arm64: the matching setter of `<mach/arm/thread_status.h>`,
-  confirmed in step 7).
+  `EXCEPTION_CONTINUE_EXECUTION`; macOS arm64: `arm_thread_state64_set_pc_fptr` of
+  `<mach/arm/thread_status.h>`, step 7b).
 * **Otherwise**, chain exactly as S0006 says:
   * a previous `SA_SIGINFO` handler is called with the same three arguments, a plain one with the
     signal number. The call is marked `no_sanitize("function")` (Clang): the previous handler may
@@ -2342,3 +2342,33 @@ When approved and implemented:
   `macos-26` 65 504 KiB (65 520 KiB less a 16 KiB page). Before it, the Windows ARM64 ASan step had failed once on
   50a7362 (`waboros_run` CoreMark in guard mode exited 0x80000004, no ASan report) and passed on rerun; it is
   watched, and a second failure goes to jit-engineer.
+* 2026-12-20: step 7b (the Darwin handler, x86-64 and arm64; not yet run on macOS). `os_posix.c`: the handler block
+  serves Linux and Darwin with a list of signals, `SIGSEGV` on Linux, `SIGSEGV` and `SIGBUS` on Darwin, one saved
+  previous action each, installed all or none (a failed `sigaction` puts back the ones already set, as guard.py);
+  `broken` checks each signal and names it (`SIGBUS reset to SIG_DFL/SIG_IGN`). The PC is behind the `uc_mcontext`
+  pointer: `__ss.__rip`, or `arm_thread_state64_get_pc`/`_set_pc_fptr`; the offsets compiled by zig's clang match
+  the abi.py handlers (mcontext at 48, `__rip` at 0x90, `__pc` at 0x110, `si_addr` at 24). The `si_code > 0`
+  filter stays; on Darwin a restored `SIG_DFL`/`SIG_IGN` is always followed by `raise` (LESSONS 57). Linux keeps its
+  texts and behaviour. `internal.h`: `WABOROS_HANDLER` with `__APPLE__`; CMake: `WABOROS_GUARD` OFF by default on
+  Apple, `loader_guard` and `loader_link_guard` built there too (`handle_sigbus=0` beside `handle_segv=0`).
+  `test_guard.c`: `os_page()` for the pages, the foreign handlers on every signal ours takes, a Darwin table of
+  endings (a fault on a PROT_NONE page is SIGBUS; `foreign_plain` exits 46 for SIGBUS), case 6 skipped on Darwin,
+  case 18 with an `si_code` of 0 there (it checks the filter; xnu delivers a sent SIGSEGV/SIGBUS with `si_code` > 0,
+  LESSONS 57) and a SIGBUS fault, and case 19 (SIGBUS alone
+  reset: broken on Darwin, not on Linux). The shim's `guard_row` takes `WABOROS_CLOADER_GUARD=1` again (as before
+  42289fa, until 7c); `test_guard.py`: the handler on top checked on each signal, `SIG_DFL` per signal, and on
+  macOS a PROT_NONE read and a sent SIGBUS end with -10. CI `cloader`, a second macOS step: `build/native-guard`
+  with `-DWABOROS_GUARD=ON`, its ctest with the four `loader_` tests listed and "20 cases, two copies", `pytest -rs
+  tests/cloader` on that library failing on any skip but the named non-guard ones, CoreMark guard and explicit
+  `--check`, S5 in guard, explicit and `auto` with the walk check, `spec_diff` both ways in guard and explicit.
+  Here: Linux ctest 14/14 (`loader_guard` 20 cases, two copies); `tests/cloader` 124 passed, 6 skipped (as
+  before); step-5 loops on `cloader-jit-x86_64` in guard and explicit pass 64 229, fail 0, skip 1 233; the GCC
+  `address,undefined` build: `ctest -R loader_` 10/10 and `waboros_run` with no report on CoreMark guard and explicit
+  (`--check`), `small` with the collector and the 12 traps per mode; zig's clang for `aarch64-macos` and
+  `x86_64-macos` with `-DWABOROS_GUARD=1` compiles `guard.c`, `os_posix.c` and `test_guard.c` with no warning and
+  links `waboros_run`, `test_guard` and `test_link`. **Size:** C +165/-59 (ctest +81/-27), CMake +18/-10, Python
+  +40/-15, CI +38. Open: `shim.guard_handler` still takes any refusal as "no handler" (7a's deferred point).
+  **Review:** `guard_row`'s `WABOROS_CLOADER_GUARD` scoped to `darwin`; the case-18 text corrected. Kept: the
+  C `LOST` text names SIGSEGV on macOS too (Python's says SIGSEGV/SIGBUS) — a longer prefix would cut the
+  shim's 60-byte reason in the 200-byte message, and the text is not a contract (A12); case 6 (SIG_IGN and a real
+  fault) stays skipped on Darwin, a known gap.

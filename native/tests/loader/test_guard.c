@@ -7,8 +7,10 @@
  * loop), and `si_code` deciding (the handler called directly with a crafted siginfo). Each case
  * runs in a forked child: the handler stays for the process's lifetime. Not tested: the zeroing of
  * a removed entry in the older table copies (only a reader still holding an old head sees them).
- * Linux glibc x86-64 and aarch64 (step 6a: `bti c` pads, the PC in uc_mcontext.pc); argv[1] is the
- * shared library or "-". */
+ * Linux glibc x86-64 and aarch64 (step 6a: `bti c` pads, the PC in uc_mcontext.pc); macOS x86-64 and
+ * arm64 (step 7b): pages of os_page() (16 KiB on arm64), the foreign handlers on SIGSEGV and SIGBUS, a
+ * fault on a PROT_NONE page ends with SIGBUS (WANT's Darwin table), case 6 skipped (LESSONS 57); case 19
+ * resets SIGBUS alone. argv[1] is the shared library or "-". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
@@ -16,12 +18,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
-#include <ucontext.h>
 #include <unistd.h>
+#ifndef __APPLE__
+#include <ucontext.h> /* Darwin: ucontext_t comes with <signal.h>; <ucontext.h> wants _XOPEN_SOURCE */
+#endif
 
 #include "internal.h"
 
-#if !(defined(__x86_64__) || defined(__aarch64__)) || !defined(__GLIBC__)
+#if !(defined(__x86_64__) || defined(__aarch64__)) || !(defined(__GLIBC__) || defined(__APPLE__))
 int main(void) { return 77; } /* no handler on this host yet (S0017 "Rows") */
 #else
 
@@ -33,8 +37,6 @@ static const uint8_t CODE[] = {0xf3, 0x0f, 0x1e, 0xfa, 0x8b, 0x07, 0xc3,
                                0xb8, 0x02, 0, 0, 0, 0xc3};
 #define G_AT 7
 #define RESUME 14
-#define PC(uc) ((uc).uc_mcontext.gregs[REG_RIP])
-typedef greg_t pc_t;
 #else
 /* the same in A64: f at 0 and g at 12 are `bti c; ldr w0, [x0]; ret`; f's load (offset 4) resumes at
  * 24, `mov w0, #2; ret` (checked with aarch64-linux-gnu-objdump) */
@@ -44,9 +46,32 @@ static const uint8_t CODE[] = {W(0xd503245fu), W(0xb9400000u), W(0xd65f03c0u),
                                W(0x52800040u), W(0xd65f03c0u)};
 #define G_AT 12
 #define RESUME 24
+#endif
+#ifdef __APPLE__ /* the PC behind the uc_mcontext pointer. SENT: an si_code <= 0 that the filter must pass
+                  * on; xnu itself delivers a sent SIGSEGV/SIGBUS with si_code > 0 (LESSONS 57), so on Darwin
+                  * this checks the filter, not what xnu sends */
+#define DARWIN 1
+#define SENT 0
+#ifdef __x86_64__
+#define PC(uc) ((uc).uc_mcontext->__ss.__rip)
+#else
+#define PC(uc) ((uc).uc_mcontext->__ss.__pc)
+#endif
+typedef uint64_t pc_t;
+static const int SIGS[] = {SIGSEGV, SIGBUS};
+#else
+#define DARWIN 0
+#define SENT SI_USER
+#ifdef __x86_64__
+#define PC(uc) ((uc).uc_mcontext.gregs[REG_RIP])
+typedef greg_t pc_t;
+#else
 #define PC(uc) ((uc).uc_mcontext.pc)
 typedef unsigned long long pc_t;
 #endif
+static const int SIGS[] = {SIGSEGV};
+#endif
+#define NSIGS (int)(sizeof SIGS / sizeof SIGS[0])
 static const uint8_t MAP[8] = {4, 0, 0, 0, RESUME, 0, 0, 0};
 #define RES ((uint64_t)1 << 20)
 
@@ -62,6 +87,7 @@ typedef struct { /* one copy of the loader's guard functions */
 static Copy2 A, B;
 static int haveB;
 static uint8_t *stray; /* a reservation nobody registers */
+static uint64_t PG;     /* os_page() */
 
 typedef int32_t (*load_fn)(volatile const void *);
 #if defined(__clang__)
@@ -83,53 +109,61 @@ static void setup(Copy2 *c) {
 	}
 	c->code = os_exec_map(CODE, sizeof CODE, &n);
 	c->res = (uint8_t *)os_reserve(RES);
-	if (!c->code || !c->res || os_commit(c->res, 4096)) _exit(91);
+	if (!c->code || !c->res || os_commit(c->res, PG)) _exit(91);
 	c->res[0] = 7;
 	c->cslot = c->add(0, (uint64_t)(uintptr_t)c->code, (uint64_t)(uintptr_t)c->code + sizeof CODE, MAP, 1);
 	if (c->cslot < 0 || c->add(1, (uint64_t)(uintptr_t)c->res, (uint64_t)(uintptr_t)c->res + RES, NULL, 0) < 0) _exit(92);
 }
 
 static int traps(const Copy2 *c) { /* the committed page reads, the next one traps */
-	return run(c->code, 0, c->res) == 7 && run(c->code, 0, c->res + 4096) == 2 && run(c->code, 0, c->res + RES - 1) == 2;
+	return run(c->code, 0, c->res) == 7 && run(c->code, 0, c->res + PG) == 2 && run(c->code, 0, c->res + RES - 1) == 2;
 }
 
-static struct sigaction foreign_prev;
+static struct sigaction foreign_prev[32]; /* by signal number */
 static void foreign_info(int sig, siginfo_t *si, void *uc) {
 	(void)sig, (void)uc;
 	_exit(si->si_addr == (void *)stray ? 42 : 44);
 }
-static void foreign_plain(int sig) { _exit(sig == SIGSEGV ? 43 : 45); }
+static void foreign_plain(int sig) { _exit(sig == SIGSEGV ? 43 : sig == SIGBUS ? 46 : 45); }
 static void foreign_return(int sig) { (void)sig; } /* returns: under SA_RESETHAND the fault recurs under SIG_DFL */
 static volatile int marked;
 static void foreign_mark(int sig, siginfo_t *si, void *uc) { (void)sig, (void)si, (void)uc; marked++; }
 
-/* the installed handler called directly with a crafted siginfo: a fault point and an address in the
- * reservation, `code` as si_code; returns the RIP it leaves and counts the chained calls */
-static uint64_t direct(int code, const Copy2 *c) {
+/* the installed handler of `sig` called directly with a crafted siginfo: a fault point and an address
+ * in the reservation, `code` as si_code; returns the PC it leaves and counts the chained calls */
+static uint64_t direct(int sig, int code, const Copy2 *c) {
 	struct sigaction cur;
 	siginfo_t si;
 	ucontext_t uc;
+#ifdef __APPLE__
+	struct __darwin_mcontext64 mc;
+	memset(&mc, 0, sizeof mc);
+#endif
 	memset(&si, 0, sizeof si);
 	memset(&uc, 0, sizeof uc);
-	si.si_signo = SIGSEGV;
+#ifdef __APPLE__
+	uc.uc_mcontext = &mc;
+#endif
+	si.si_signo = sig;
 	si.si_code = code;
-	si.si_addr = c->res + 4096;
+	si.si_addr = c->res + PG;
 	PC(uc) = (pc_t)(uintptr_t)(c->code + 4);
-	sigaction(SIGSEGV, NULL, &cur);
-	cur.sa_sigaction(SIGSEGV, &si, &uc);
+	sigaction(sig, NULL, &cur);
+	cur.sa_sigaction(sig, &si, &uc);
 	return (uint64_t)PC(uc);
 }
 static void foreign_chain(int sig, siginfo_t *si, void *uc) { /* passes everything on */
-	if (foreign_prev.sa_flags & SA_SIGINFO) foreign_prev.sa_sigaction(sig, si, uc);
+	if (foreign_prev[sig].sa_flags & SA_SIGINFO) foreign_prev[sig].sa_sigaction(sig, si, uc);
 }
-static void set(int flags, void (*info)(int, siginfo_t *, void *), void (*plain)(int)) {
+static void set(int flags, void (*info)(int, siginfo_t *, void *), void (*plain)(int)) { /* on every signal ours takes */
 	struct sigaction a;
+	int i;
 	memset(&a, 0, sizeof a);
 	sigemptyset(&a.sa_mask);
 	a.sa_flags = flags;
 	if (info) a.sa_sigaction = info;
 	else a.sa_handler = plain;
-	sigaction(SIGSEGV, &a, &foreign_prev);
+	for (i = 0; i < NSIGS; i++) sigaction(SIGS[i], &a, &foreign_prev[SIGS[i]]);
 }
 static void touch(const void *p) { (void)*(volatile const uint8_t *)p; }
 
@@ -143,12 +177,23 @@ static int child(int k) {
 	case 1: setup(&A); run(A.code, 0, stray); return 1;                /* a fault point, outside every reservation */
 	case 16: setup(&A); touch(stray); return 1;                        /* in C code: SIGSEGV, as without us */
 	case 17: set((int)SA_RESETHAND, NULL, foreign_return); setup(&A); touch(stray); return 1; /* SIGSEGV, not a loop */
-	case 18: /* si_code decides: a sent signal (SI_USER) at a fault point is not ours, a fault is */
+	case 18: /* si_code decides: a sent signal (si_code <= 0) at a fault point is not ours, a fault is */
 		set(SA_SIGINFO, foreign_mark, NULL);
 		setup(&A);
-		if (direct(SI_USER, &A) != (uint64_t)(uintptr_t)(A.code + 4) || marked != 1) return 1;
-		return direct(SEGV_ACCERR, &A) == (uint64_t)(uintptr_t)(A.code + RESUME) && marked == 1 ? 0 : 1;
-	case 2: setup(&A); run(A.code, 1, A.res + 4096); return 1;          /* not a fault point: SIGSEGV */
+		if (direct(SIGSEGV, SENT, &A) != (uint64_t)(uintptr_t)(A.code + 4) || marked != 1) return 1;
+		if (DARWIN && direct(SIGBUS, BUS_ADRERR, &A) != (uint64_t)(uintptr_t)(A.code + RESUME)) return 1;
+		return direct(SIGSEGV, SEGV_ACCERR, &A) == (uint64_t)(uintptr_t)(A.code + RESUME) && marked == 1 ? 0 : 1;
+	case 19: { /* SIGBUS alone reset after ours: broken where ours takes it (Darwin), else not ours to judge */
+		struct sigaction d;
+		setup(&A);
+		memset(&d, 0, sizeof d);
+		sigemptyset(&d.sa_mask);
+		d.sa_handler = SIG_DFL;
+		sigaction(SIGBUS, &d, NULL);
+		if (!DARWIN) return A.broken(why, sizeof why) ? 1 : 0;
+		return A.broken(why, sizeof why) && strstr(why, "SIGBUS") ? 0 : 1;
+	}
+	case 2: setup(&A); run(A.code, 1, A.res + PG); return 1;          /* not a fault point: SIGSEGV */
 	case 3: setup(&A); raise(SIGSEGV); return 1;                       /* sent, SIG_DFL before us: SIGSEGV */
 	case 4: setup(&A); kill(getpid(), SIGSEGV); return 1;
 	case 5: set(0, NULL, SIG_IGN); setup(&A); if (!traps(&A)) return 1; raise(SIGSEGV); return 0; /* ignored, as without us */
@@ -184,7 +229,7 @@ static int child(int k) {
 		if (pthread_create(&t, NULL, thread_main, &A) || pthread_join(t, &ok)) return 1;
 		return ok ? 0 : 1;
 	}
-	case 14: setup(&A); A.remove(0, A.cslot); run(A.code, 0, A.res + 4096); return 1; /* removed: SIGSEGV */
+	case 14: setup(&A); A.remove(0, A.cslot); run(A.code, 0, A.res + PG); return 1; /* removed: SIGSEGV */
 	case 15: /* the registry grows past its first table, and a removed slot is reused */
 		setup(&A);
 		for (int i = 0; i < 40; i++)
@@ -195,9 +240,15 @@ static int child(int k) {
 	return 1;
 }
 
+#ifdef __APPLE__ /* a fault on a PROT_NONE page is SIGBUS (F); case 6 is skipped below */
+#define F (128 + SIGBUS)
+static const int WANT[] = {0, F, F, 128 + SIGSEGV, 128 + SIGSEGV, 0, -1, 42, 46, F, 0, F, F, 0, F, 0, F, F, 0, 0};
+#undef F
+#else
 static const int WANT[] = {0, 128 + SIGSEGV, 128 + SIGSEGV, 128 + SIGSEGV, 128 + SIGSEGV, 0, 128 + SIGSEGV, 42, 43,
                            128 + SIGSEGV, 0, 128 + SIGSEGV, 128 + SIGSEGV, 0, 128 + SIGSEGV, 0, 128 + SIGSEGV,
-                           128 + SIGSEGV, 0};
+                           128 + SIGSEGV, 0, 0};
+#endif
 
 int main(int argc, char **argv) {
 	int k, bad = 0;
@@ -225,11 +276,16 @@ int main(int argc, char **argv) {
 			return 1;
 		}
 	}
-	stray = (uint8_t *)os_reserve(4096);
+	PG = os_page();
+	stray = (uint8_t *)os_reserve(PG);
 	for (k = 0; k < (int)(sizeof WANT / sizeof WANT[0]); k++) {
 		int st = 0, got;
 		pid_t p;
 		if ((k == 11 || k == 12) && !haveB) continue; /* no shared library built */
+		if (k == 6 && DARWIN) { /* xnu drops an ignored fault and the access repeats forever, as without us */
+			printf("case 6 skipped: a fault under SIG_IGN loops on Darwin (LESSONS 57)\n");
+			continue;
+		}
 		fflush(NULL);
 		p = fork();
 		if (p == 0) {

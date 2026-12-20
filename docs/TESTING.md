@@ -2,7 +2,7 @@
 title: Testing
 kind: reference
 status: current
-updated: 2026-12-12
+updated: 2026-12-20
 ---
 
 # Testing
@@ -193,8 +193,15 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   its Mach-O cputype and refuses a universal file) and fails on any skip but the named ones, CoreMark explicit
   through `waboros_run` with `--check`, the guard CoreMark file refused at check 5, and `step5.txt` explicit on
   `cloader-jit-<arch>` (walk check; `gc/` and `exceptions/` also under stress and poison) with `spec_diff` empty
-  both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). Locally the loader is only
-  compiled and linked with `uvx --from ziglang python -m ziglang cc -target {aarch64,x86_64}-macos` (13 (12)).
+  both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). S0017 step 7b (the C handler
+  on SIGSEGV and SIGBUS, OFF by default on macOS until 7c): a second macOS step builds `build/native-guard` with
+  `-DWABOROS_GUARD=ON`, runs its ctest with `loader_guard` (the Darwin table of endings: a fault on a PROT_NONE page
+  is SIGBUS; case 6 skipped, LESSONS 57; "20 cases, two copies" required) and `loader_link_guard` listed, then
+  `tests/cloader` on that library (`WABOROS_LOADER_LIB`, and `WABOROS_CLOADER_GUARD=1` so that a refused install
+  fails instead of skipping; no guard skip allowed; `test_guard.py` checks both signals), CoreMark guard and
+  explicit with `--check`, `step5.txt` in guard, explicit and `auto` (walk check) and `spec_diff` both ways in guard
+  and explicit. Locally the loader is only compiled and linked with `uvx --from ziglang python -m ziglang cc
+  -target {aarch64,x86_64}-macos` (13 (12)), also with `-DWABOROS_GUARD=1`.
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
   `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.

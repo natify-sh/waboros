@@ -21,13 +21,14 @@ void *os_reserve(uint64_t n);                 /* no access; NULL on failure */
 int os_commit(void *p, uint64_t n);           /* read-write; 0 on success */
 uint64_t os_thread_id(void);
 int os_stack_bounds(uint64_t *lo, uint64_t *hi); /* 0: unknown */
-/* the guard handler (S0017 "The guard handler"; Linux glibc x86-64 and aarch64 in os_posix.c, Windows
- * x64 and ARM64 in os_windows.c (step 8b), elsewhere these refuse): install once per process, 0 on
- * success; broken: 0 intact, else the reason in `why`. The registry (guard.c, shared): add: kind 0 a
+/* the guard handler (S0017 "The guard handler"; Linux glibc x86-64 and aarch64 and macOS x86-64 and arm64
+ * (step 7b) in os_posix.c, Windows x64 and ARM64 in os_windows.c (step 8b), elsewhere these refuse): install
+ * once per process, 0 on success; broken: 0 intact, else the reason in `why`. The registry (guard.c, shared): add: kind 0 a
  * code area {lo, hi, fault map of `count` u32 pairs}, kind 1 a reservation {lo, hi}; the slot, or -1
  * (out of memory) or -2 (Windows x64: the resume addresses refused as CET continuation targets, step
  * 8c); remove before the area is unmapped */
 #if defined(WABOROS_GUARD) && ((defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && defined(__GLIBC__)) || \
+                               (defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__))) || \
                                (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__))))
 #define WABOROS_HANDLER 1 /* this build has the handler for this host */
 #endif
