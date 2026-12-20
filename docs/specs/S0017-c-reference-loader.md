@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, D79, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # S0017 The C reference loader
@@ -2333,3 +2333,12 @@ When approved and implemented:
   refusal of the guard file as "no handler" (check the reason in 7b); `pthread_jit_write_protect_np(1)` is
   unconditional and a MAP_JIT refusal (no `allow-jit`) is a plain resource error, as in `execmem.py` (the
   embedding note of Decision 13 (13)).
+* 2026-12-20: step 7a accepted (CI `ci` run 50644836470, b0ed934). Both Macs: ctest 0 failures with `loader_entry`
+  and `loader_link` listed; uv's Python native (`x86_64`, `arm64`); `pytest tests/cloader` 106 passed, 24 skipped,
+  every skip an allowed reason; CoreMark explicit `--check` valid (6 274 it/s on `macos-26-intel`, 13 514 on
+  `macos-26`; not a benchmark); the guard file refused at check 5; S5 explicit with the walk check pass 64 229,
+  fail 0, skip 1 233, `spec_diff` empty both ways; `gc/` and `exceptions/` under stress and poison pass 905,
+  fail 0. Stack bounds, main thread: `macos-26-intel` 65 528 KiB (RLIMIT_STACK 65 532 KiB less a 4 KiB page),
+  `macos-26` 65 504 KiB (65 520 KiB less a 16 KiB page). Before it, the Windows ARM64 ASan step had failed once on
+  50a7362 (`waboros_run` CoreMark in guard mode exited 0x80000004, no ASan report) and passed on rerun; it is
+  watched, and a second failure goes to jit-engineer.
