@@ -2,7 +2,7 @@
 title: Lessons
 kind: log
 status: current
-updated: 2026-12-09
+updated: 2026-12-20
 ---
 
 # Lessons
@@ -1436,3 +1436,14 @@ What went wrong or surprised us while building the PoC, so it is not found again
     -headers`, `-fsanitize=address -Zi`, `-INCREMENTAL:NO`), which they accept as `/`; set
     `MSYS_NO_PATHCONV=1` only where a real path must also pass. Found: S0017 steps 8c and 8d
     (CI runs 49340751527, 49651298959), 2026-12-15.
+179. **On macOS a fault that recurs after a chained handler returns does not end the test.** The C
+    guard handler applies a previous action's `SA_RESETHAND` itself (SIG_DFL put back, then the
+    handler called) and returns, so the faulting instruction runs again under SIG_DFL. On Linux
+    that ends the process with the signal; on both GitHub Macs `loader_guard` case 17 ran to its
+    20 s alarm instead (exit 142, want 138). Every other Darwin ending goes through `raise` (LESSONS
+    57) and was fine. Rule: on Darwin, after a `SA_RESETHAND` handler returns, `raise` the signal,
+    so the process ends from the pending signal, never from a re-executed fault. Whether xnu loops
+    or only delays (the Mach exception path) was not settled; the rule holds for both. Its cost: a
+    sent signal, or a fault the handler repaired, also ends the process (LESSONS 57); case 20 prints
+    what xnu does without our handler. Found: S0017
+    step 7b (CI run 50687048924), 2026-12-20.

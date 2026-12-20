@@ -307,6 +307,16 @@ static void chain(int sig, siginfo_t *si, void *uc, const struct sigaction *p) {
 		else p->sa_handler(sig);
 		e = errno;
 		pthread_sigmask(SIG_SETMASK, &old, NULL);
+#ifdef __APPLE__
+		/* SIG_DFL is back and the handler returned: on Linux a fault recurs and ends under it; on the Macs
+		 * loader_guard case 17 instead ran to its alarm (cause not settled, LESSONS 179). End it from the
+		 * pending signal, as the SIG_DFL path does (LESSONS 57), unless the handler changed the action.
+		 * A sent signal, or a fault the handler repaired, then ends too: si_code cannot tell (S0017) */
+		if ((unsigned)p->sa_flags & (unsigned)SA_RESETHAND) {
+			struct sigaction cur;
+			if (sigaction(sig, NULL, &cur) == 0 && !(cur.sa_flags & SA_SIGINFO) && cur.sa_handler == SIG_DFL) raise(sig);
+		}
+#endif
 	}
 	errno = e;
 }

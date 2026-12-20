@@ -193,6 +193,7 @@ static int child(int k) {
 		if (!DARWIN) return A.broken(why, sizeof why) ? 1 : 0;
 		return A.broken(why, sizeof why) && strstr(why, "SIGBUS") ? 0 : 1;
 	}
+	case 20: set((int)SA_RESETHAND, NULL, foreign_return); touch(stray); return 1; /* case 17 without us: the control */
 	case 2: setup(&A); run(A.code, 1, A.res + PG); return 1;          /* not a fault point: SIGSEGV */
 	case 3: setup(&A); raise(SIGSEGV); return 1;                       /* sent, SIG_DFL before us: SIGSEGV */
 	case 4: setup(&A); kill(getpid(), SIGSEGV); return 1;
@@ -242,12 +243,12 @@ static int child(int k) {
 
 #ifdef __APPLE__ /* a fault on a PROT_NONE page is SIGBUS (F); case 6 is skipped below */
 #define F (128 + SIGBUS)
-static const int WANT[] = {0, F, F, 128 + SIGSEGV, 128 + SIGSEGV, 0, -1, 42, 46, F, 0, F, F, 0, F, 0, F, F, 0, 0};
+static const int WANT[] = {0, F, F, 128 + SIGSEGV, 128 + SIGSEGV, 0, -1, 42, 46, F, 0, F, F, 0, F, 0, F, F, 0, 0, -2};
 #undef F
 #else
 static const int WANT[] = {0, 128 + SIGSEGV, 128 + SIGSEGV, 128 + SIGSEGV, 128 + SIGSEGV, 0, 128 + SIGSEGV, 42, 43,
                            128 + SIGSEGV, 0, 128 + SIGSEGV, 128 + SIGSEGV, 0, 128 + SIGSEGV, 0, 128 + SIGSEGV,
-                           128 + SIGSEGV, 0, 0};
+                           128 + SIGSEGV, 0, 0, 128 + SIGSEGV};
 #endif
 
 int main(int argc, char **argv) {
@@ -294,6 +295,10 @@ int main(int argc, char **argv) {
 		}
 		if (p < 0 || waitpid(p, &st, 0) != p) return 1;
 		got = WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : -1;
+		if (WANT[k] == -2) { /* reported, not checked: what xnu does with case 17 when ours is absent */
+			printf("case %d (control, no handler of ours): got %d\n", k, got);
+			continue;
+		}
 		if (got != WANT[k]) {
 			fprintf(stderr, "case %d: got %d, want %d\n", k, got, WANT[k]);
 			bad = 1;

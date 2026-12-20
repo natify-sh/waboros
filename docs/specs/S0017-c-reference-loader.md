@@ -1039,14 +1039,17 @@ instance's roots registered (B6).
   * a previous `SA_SIGINFO` handler is called with the same three arguments, a plain one with the
     signal number. The call is marked `no_sanitize("function")` (Clang): the previous handler may
     be machine code with no type signature (the Python runtime's);
-  * a previous `SIG_DFL` or `SIG_IGN` is put back with `sigaction` and the handler returns. Only
-    in this case is the signal sent again with `raise`: on Linux when `si_code <= 0`, on macOS
-    always;
+  * a previous `SIG_DFL` or `SIG_IGN` is put back with `sigaction` and the handler returns, and
+    the signal is sent again with `raise`: on Linux when `si_code <= 0`, on macOS always (on macOS
+    also after a `SA_RESETHAND` handler, below);
   * the previous action's flags are applied as the kernel would have at delivery (4a review):
     `SA_RESETHAND` puts `SIG_DFL` back before its handler runs (else a handler that returns makes
     the fault loop forever), and its `sa_mask` is blocked, and the signal unblocked under
-    `SA_NODEFER`, while it runs (`pthread_sigmask`, then the mask restored). The Python runtime's
-    emitted handler does not do this yet (S0006, RISKS R6);
+    `SA_NODEFER`, while it runs (`pthread_sigmask`, then the mask restored). On macOS, when such a
+    `SA_RESETHAND` handler returns and the action is still `SIG_DFL`, the signal is also sent again
+    with `raise` (LESSONS 179): a deviation from "as if absent", since a sent signal or a fault the
+    handler repaired then ends the process too (si_code cannot tell, LESSONS 57). The Python
+    runtime's emitted handler does not do this yet (S0006, RISKS R6);
   * Windows returns `EXCEPTION_CONTINUE_SEARCH`.
 * **Reading the registry** (4a review): the handler loads a table's head and an entry's `hi` with
   acquire loads and writers store them with release stores (`guard.c`, step 8b: GCC/Clang `__atomic`
@@ -2372,3 +2375,7 @@ When approved and implemented:
   C `LOST` text names SIGSEGV on macOS too (Python's says SIGSEGV/SIGBUS) — a longer prefix would cut the
   shim's 60-byte reason in the 200-byte message, and the text is not a contract (A12); case 6 (SIG_IGN and a real
   fault) stays skipped on Darwin, a known gap.
+  **CI (run 50687048924):** `loader_guard` case 17 (a previous `SA_RESETHAND` handler that returns) ran to
+  its alarm on both Macs (142, want 138); every other case passed. `chain` now `raise`s after such a handler
+  on Darwin while the action is still SIG_DFL (LESSONS 179); Linux unchanged. Case 20, case 17 without our
+  handler, is printed as a control (21 cases); the fix awaits its CI run.

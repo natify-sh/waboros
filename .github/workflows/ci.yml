@@ -479,7 +479,7 @@ jobs:
           ctest --test-dir build/native-guard -N | tee ctest-g.txt
           for t in loader_entry loader_link loader_guard loader_link_guard; do grep -qw $t ctest-g.txt || exit 1; done
           ctest --test-dir build/native-guard -R '^loader_guard$' -V | tee guard.txt
-          grep -q "20 cases, two copies" guard.txt || exit 1
+          grep -q "21 cases, two copies" guard.txt || exit 1
           export WABOROS_LOADER_LIB="$PWD/build/native-guard" WABOROS_CLOADER_GUARD=1
           WABOROS_JIT_REQUIRE=1 uv run pytest -q -rs tests/cloader | tee pytest-g.txt
           # the skips allowed here: Windows-only cases, both modes in one parameter, the mixed engine (Linux); no guard skip
