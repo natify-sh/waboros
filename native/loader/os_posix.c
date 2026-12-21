@@ -273,9 +273,10 @@ static size_t nimages;
 /* not ours: as if we were absent (S0006). The kernel would have applied the previous action's
  * flags at delivery, so they are applied here: SA_RESETHAND puts SIG_DFL back before its handler
  * runs (else a handler that returns makes the fault loop forever, 4a review), and its sa_mask is
- * blocked and the signal unblocked under SA_NODEFER while it runs. The previous handler may be
- * machine code with no type signature (the Python runtime's), which -fsanitize=function would
- * read before */
+ * blocked and the signal unblocked under SA_NODEFER while it runs. xnu's sigaction never reports
+ * SA_RESETHAND in the old action, so on macOS it is never seen here (LESSONS 179). The previous
+ * handler may be machine code with no type signature (the Python runtime's), which
+ * -fsanitize=function would read before */
 #if defined(__clang__)
 __attribute__((no_sanitize("function")))
 #endif
@@ -307,16 +308,6 @@ static void chain(int sig, siginfo_t *si, void *uc, const struct sigaction *p) {
 		else p->sa_handler(sig);
 		e = errno;
 		pthread_sigmask(SIG_SETMASK, &old, NULL);
-#ifdef __APPLE__
-		/* SIG_DFL is back and the handler returned: on Linux a fault recurs and ends under it; on the Macs
-		 * loader_guard case 17 instead ran to its alarm (cause not settled, LESSONS 179). End it from the
-		 * pending signal, as the SIG_DFL path does (LESSONS 57), unless the handler changed the action.
-		 * A sent signal, or a fault the handler repaired, then ends too: si_code cannot tell (S0017) */
-		if ((unsigned)p->sa_flags & (unsigned)SA_RESETHAND) {
-			struct sigaction cur;
-			if (sigaction(sig, NULL, &cur) == 0 && !(cur.sa_flags & SA_SIGINFO) && cur.sa_handler == SIG_DFL) raise(sig);
-		}
-#endif
 	}
 	errno = e;
 }

@@ -3,13 +3,14 @@
  * reservations, at a PC that is not a fault point, in C code; a sent SIGSEGV), foreign handlers
  * before and after ours, `broken`, a second copy of the loader (the shared library, dlopen'd with
  * RTLD_LOCAL: its own registry and handler) in both install orders, another thread, removed
- * entries, a previous SA_RESETHAND handler that returns (the fault must end the process, not
- * loop), and `si_code` deciding (the handler called directly with a crafted siginfo). Each case
+ * entries, a previous SA_RESETHAND handler that returns (Linux: the fault must end the process, not
+ * loop; Darwin: the flag reads back absent, LESSONS 179), and `si_code` deciding (the handler called directly with a crafted siginfo). Each case
  * runs in a forked child: the handler stays for the process's lifetime. Not tested: the zeroing of
  * a removed entry in the older table copies (only a reader still holding an old head sees them).
  * Linux glibc x86-64 and aarch64 (step 6a: `bti c` pads, the PC in uc_mcontext.pc); macOS x86-64 and
  * arm64 (step 7b): pages of os_page() (16 KiB on arm64), the foreign handlers on SIGSEGV and SIGBUS, a
- * fault on a PROT_NONE page ends with SIGBUS (WANT's Darwin table), case 6 skipped (LESSONS 57); case 19
+ * fault on a PROT_NONE page ends with SIGBUS (WANT's Darwin table), case 6 skipped (LESSONS 57), case 17
+ * checks that xnu hides SA_RESETHAND (LESSONS 179); case 19
  * resets SIGBUS alone. argv[1] is the shared library or "-". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -176,7 +177,19 @@ static int child(int k) {
 	case 0: setup(&A); return traps(&A) ? 0 : 1;                       /* a trap, and the instance goes on */
 	case 1: setup(&A); run(A.code, 0, stray); return 1;                /* a fault point, outside every reservation */
 	case 16: setup(&A); touch(stray); return 1;                        /* in C code: SIGSEGV, as without us */
-	case 17: set((int)SA_RESETHAND, NULL, foreign_return); setup(&A); touch(stray); return 1; /* SIGSEGV, not a loop */
+	case 17: /* SIGSEGV, not a loop. Darwin: xnu's sigaction does not report SA_RESETHAND, so ours cannot
+	          * apply it and the fault loops (LESSONS 179); this checks that the flag reads back absent */
+		set((int)SA_RESETHAND, NULL, foreign_return);
+		if (DARWIN) {
+			struct sigaction r;
+			int i;
+			for (i = 0; i < NSIGS; i++)
+				if (sigaction(SIGS[i], NULL, &r) || ((unsigned)r.sa_flags & (unsigned)SA_RESETHAND)) return 1;
+			return 0;
+		}
+		setup(&A);
+		touch(stray);
+		return 1;
 	case 18: /* si_code decides: a sent signal (si_code <= 0) at a fault point is not ours, a fault is */
 		set(SA_SIGINFO, foreign_mark, NULL);
 		setup(&A);
@@ -243,7 +256,7 @@ static int child(int k) {
 
 #ifdef __APPLE__ /* a fault on a PROT_NONE page is SIGBUS (F); case 6 is skipped below */
 #define F (128 + SIGBUS)
-static const int WANT[] = {0, F, F, 128 + SIGSEGV, 128 + SIGSEGV, 0, -1, 42, 46, F, 0, F, F, 0, F, 0, F, F, 0, 0, -2};
+static const int WANT[] = {0, F, F, 128 + SIGSEGV, 128 + SIGSEGV, 0, -1, 42, 46, F, 0, F, F, 0, F, 0, F, 0, 0, 0, -2};
 #undef F
 #else
 static const int WANT[] = {0, 128 + SIGSEGV, 128 + SIGSEGV, 128 + SIGSEGV, 128 + SIGSEGV, 0, 128 + SIGSEGV, 42, 43,

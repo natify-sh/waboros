@@ -124,7 +124,8 @@ Taken on 2026-11-25 on the revised draft's questions:
     thread `min(size, RLIMIT_STACK)` unless unlimited, `lo = hi - size + page`. (5) The handler on
     SIGSEGV and SIGBUS on both architectures, the `si_code > 0` filter kept, `raise` after restoring
     the previous action (LESSONS 57); `loader_guard` case 6 (a fault under `SIG_IGN`) is skipped on
-    Darwin with its reason. (6) Chaining and `broken` as on Linux, on either signal; pytest keeps
+    Darwin with its reason. (6) Chaining and `broken` as on Linux, on either signal, except a previous `SA_RESETHAND`,
+    which xnu hides (LESSONS 179; the C handler cannot apply it); pytest keeps
     faulthandler on macOS. (7) The macOS runs are in `ci.yml` job `cloader` (`macos-26`,
     `macos-26-intel`), in their own step, not `platforms.yml`. (8) Both macOS rows are required; a
     re-run of the failed jobs on the same head counts as evidence (run id and attempt in "Changes");
@@ -1040,16 +1041,16 @@ instance's roots registered (B6).
     signal number. The call is marked `no_sanitize("function")` (Clang): the previous handler may
     be machine code with no type signature (the Python runtime's);
   * a previous `SIG_DFL` or `SIG_IGN` is put back with `sigaction` and the handler returns, and
-    the signal is sent again with `raise`: on Linux when `si_code <= 0`, on macOS always (on macOS
-    also after a `SA_RESETHAND` handler, below);
+    the signal is sent again with `raise`: on Linux when `si_code <= 0`, on macOS always;
   * the previous action's flags are applied as the kernel would have at delivery (4a review):
     `SA_RESETHAND` puts `SIG_DFL` back before its handler runs (else a handler that returns makes
     the fault loop forever), and its `sa_mask` is blocked, and the signal unblocked under
-    `SA_NODEFER`, while it runs (`pthread_sigmask`, then the mask restored). On macOS, when such a
-    `SA_RESETHAND` handler returns and the action is still `SIG_DFL`, the signal is also sent again
-    with `raise` (LESSONS 179): a deviation from "as if absent", since a sent signal or a fault the
-    handler repaired then ends the process too (si_code cannot tell, LESSONS 57). The Python
-    runtime's emitted handler does not do this yet (S0006, RISKS R6);
+    `SA_NODEFER`, while it runs (`pthread_sigmask`, then the mask restored). On macOS xnu's
+    `sigaction` never reports `SA_RESETHAND` in the old action (LESSONS 179), so it cannot be applied
+    there: a previous handler installed with it that returns from a fault that is not ours makes the
+    fault loop, where without us xnu ends the process at once (case 20): a deviation from "as if
+    absent" that only the C handler brings, unlike case 6's `SIG_IGN`, which loops without us too. The
+    Python runtime's emitted handler does not apply these flags yet (S0006, RISKS R6);
   * Windows returns `EXCEPTION_CONTINUE_SEARCH`.
 * **Reading the registry** (4a review): the handler loads a table's head and an entry's `hi` with
   acquire loads and writers store them with release stores (`guard.c`, step 8b: GCC/Clang `__atomic`
@@ -2379,3 +2380,8 @@ When approved and implemented:
   its alarm on both Macs (142, want 138); every other case passed. `chain` now `raise`s after such a handler
   on Darwin while the action is still SIG_DFL (LESSONS 179); Linux unchanged. Case 20, case 17 without our
   handler, is printed as a control (21 cases); the fix awaits its CI run.
+  **CI (run 50690568037):** case 17 still 142 and case 20 138 at once on both Macs. Cause (xnu
+  bsd/kern/kern_sig.c `sigaction`): the old action never carries `SA_RESETHAND`, so `chain` never saw the
+  flag, called the returning handler with the action unchanged, and the fault looped; the `raise` above never
+  ran and is removed. On Darwin case 17 now checks that the flag reads back absent (exit 0); the gap stays
+  (LESSONS 179). Linux unchanged.

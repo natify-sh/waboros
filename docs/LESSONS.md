@@ -1436,14 +1436,18 @@ What went wrong or surprised us while building the PoC, so it is not found again
     -headers`, `-fsanitize=address -Zi`, `-INCREMENTAL:NO`), which they accept as `/`; set
     `MSYS_NO_PATHCONV=1` only where a real path must also pass. Found: S0017 steps 8c and 8d
     (CI runs 49340751527, 49651298959), 2026-12-15.
-179. **On macOS a fault that recurs after a chained handler returns does not end the test.** The C
-    guard handler applies a previous action's `SA_RESETHAND` itself (SIG_DFL put back, then the
-    handler called) and returns, so the faulting instruction runs again under SIG_DFL. On Linux
-    that ends the process with the signal; on both GitHub Macs `loader_guard` case 17 ran to its
-    20 s alarm instead (exit 142, want 138). Every other Darwin ending goes through `raise` (LESSONS
-    57) and was fine. Rule: on Darwin, after a `SA_RESETHAND` handler returns, `raise` the signal,
-    so the process ends from the pending signal, never from a re-executed fault. Whether xnu loops
-    or only delays (the Mach exception path) was not settled; the rule holds for both. Its cost: a
-    sent signal, or a fault the handler repaired, also ends the process (LESSONS 57); case 20 prints
-    what xnu does without our handler. Found: S0017
-    step 7b (CI run 50687048924), 2026-12-20.
+179. **macOS's `sigaction` never reports `SA_RESETHAND` in the old action.** xnu's `sigaction`
+    (bsd/kern/kern_sig.c) builds the old action's flags from `SA_ONSTACK`, `SA_RESTART`,
+    `SA_SIGINFO`, `SA_NODEFER` and the `SIGCHLD` flags only; `ps_sigreset` is kept and used at
+    delivery, never copied out. So a handler that chains to the previous action cannot see that
+    flag on macOS and cannot apply it: `loader_guard` case 17 (a previous `SA_RESETHAND` handler
+    that returns, then a fault that is not ours) called it with the action unchanged, it returned,
+    the fault ran again and looped to the 20 s alarm on both GitHub Macs (exit 142, want 138);
+    case 20, the same without our handler, ended at once. A `raise` gated on the flag (546c7e8)
+    never ran. No other kernel interface reports it (`kinfo_proc` has `p_sigignore` and
+    `p_sigcatch` only; Apple Libc's wrapper was not read). Rule: on macOS a chaining handler
+    cannot apply a previous `SA_RESETHAND`; a previous handler that returns from a fault loops at
+    100 % CPU. Unlike `SIG_IGN` (LESSONS 57) this is a regression our handler brings: without it
+    xnu ends the process. Case 17 on Darwin checks that the flag reads back
+    absent, so a change in xnu shows. Found: S0017 step 7b (CI runs 50687048924, 50690568037),
+    2026-12-21.

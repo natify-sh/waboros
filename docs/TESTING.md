@@ -196,7 +196,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). S0017 step 7b (the C handler
   on SIGSEGV and SIGBUS, OFF by default on macOS until 7c): a second macOS step builds `build/native-guard` with
   `-DWABOROS_GUARD=ON`, runs its ctest with `loader_guard` (the Darwin table of endings: a fault on a PROT_NONE page
-  is SIGBUS; case 6 skipped, LESSONS 57; "21 cases, two copies" required; case 20, the control of case 17 without our handler, is printed, not checked) and `loader_link_guard` listed, then
+  is SIGBUS; case 6 skipped, LESSONS 57; case 17 checks that xnu hides `SA_RESETHAND`, LESSONS 179; "21 cases, two copies" required; case 20, the control of case 17 without our handler, is printed, not checked) and `loader_link_guard` listed, then
   `tests/cloader` on that library (`WABOROS_LOADER_LIB`, and `WABOROS_CLOADER_GUARD=1` so that a refused install
   fails instead of skipping; no guard skip allowed; `test_guard.py` checks both signals), CoreMark guard and
   explicit with `--check`, `step5.txt` in guard, explicit and `auto` (walk check) and `spec_diff` both ways in guard
@@ -266,7 +266,7 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   forked child: a trap at a fault point; faults that are not ours ending as without us (outside every
   reservation, at a PC that is not a fault point, in C code, a sent SIGSEGV after `SIG_DFL`, `SIG_IGN`
   before us); foreign handlers before ours (`SA_SIGINFO`, plain, a returning `SA_RESETHAND` one that must not
-  loop) and a chaining one after ours; `broken` for `SIG_DFL`, `SIG_IGN` and a declared non-chaining image;
+  loop, on Linux) and a chaining one after ours; `broken` for `SIG_DFL`, `SIG_IGN` and a declared non-chaining image;
   a second copy of the loader (the shared library, `dlopen`'d) in both install orders; another thread;
   removed entries; registry growth; and `si_code` deciding (the handler called directly with a crafted
   siginfo). ctest `loader_link_guard` runs `loader_link` on the committed guard host file. Both need

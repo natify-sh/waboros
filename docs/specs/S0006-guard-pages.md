@@ -145,7 +145,8 @@ process-wide fault handler that does the following. **A fault is ours if and onl
 
 **Recovery**: set the PC in the saved context to `code_base + resume_offset` and return (Windows:
 `EXCEPTION_CONTINUE_EXECUTION`). No other register changes. **Otherwise** the fault is passed on
-exactly as if the handler were absent: the previous `SA_SIGINFO` handler is called with the same
+exactly as if the handler were absent (one exception on macOS: a previous `SA_RESETHAND`, which
+xnu's `sigaction` does not report, so it cannot be applied; RISKS R6, LESSONS 179): the previous `SA_SIGINFO` handler is called with the same
 three arguments, a previous plain handler with the signal number; a previous `SIG_DFL`/`SIG_IGN` is
 put back with `sigaction` and the handler returns, so the instruction faults again and the default
 action happens (core, exit status 139). A signal that was sent (`si_code <= 0` on Linux) does not
@@ -273,7 +274,7 @@ The BSDs are not a target (TARGETS.md), so they have no row.
   not detected (RISKS R6). A broken chain refuses a guard file at step 5, fails a call with
   `WABOROS_E_GUARD`, and fails a host call's return with status 13.
 * **Known gaps of the Python runtime's handler** (`x86_64/abi.py`, `aarch64/abi.py`; 2026-12-05):
-  the previous action's `SA_RESETHAND` is not applied (the kernel would reset it to `SIG_DFL` at
+  the previous action's `SA_RESETHAND` is not applied (on macOS it cannot be: xnu's `sigaction` does not report it, LESSONS 179; the kernel would reset it to `SIG_DFL` at
   delivery; through our handler a previous handler that returns leaves itself installed, so the
   fault repeats forever instead of ending the process), nor its `sa_mask` and `SA_NODEFER`; and the
   registry scan stops at the first area whose `[lo, hi)` holds the PC, so a reader that pairs a

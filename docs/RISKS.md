@@ -248,7 +248,7 @@ machine code. Risks and possible answers:
   faulthandler through the foreign handler and ends the process (139). On Windows the C loader cannot move its
   vectored handler back in front of faulthandler (LESSONS 59); the shim's Windows runs disable faulthandler.
 * **Known gaps of the Python runtime's emitted handler** (S0017 step 4a review, 2026-12-05; open, its own
-  step; S0006 "Selection and fallback"): the previous action's `SA_RESETHAND` is not applied (the kernel would reset it to `SIG_DFL` at
+  step; S0006 "Selection and fallback"): the previous action's `SA_RESETHAND` is not applied (on macOS it cannot be: xnu's `sigaction` does not report it, LESSONS 179; the kernel would reset it to `SIG_DFL` at
   delivery; through our handler a previous handler that returns leaves itself installed, so the
   fault repeats forever instead of ending the process), nor its `sa_mask` and `SA_NODEFER`; and the
   registry scan stops at the first area whose `[lo, hi)` holds the PC, so a reader that pairs a
@@ -276,6 +276,12 @@ machine code. Risks and possible answers:
   moved to Mach ports for this reason (its `machports.rs`, issue 2456); we keep signals (S0006 Q5) until a
   user's crash reporter breaks them. Wasmtime itself, with its default Mach ports, installs no signal
   handler, so in one process with it ours stays on top.
+* **macOS: a previous `SA_RESETHAND` is invisible** (LESSONS 179): xnu's `sigaction` does not report
+  the flag, so a chaining handler (the C loader's; the Python one does not apply the flags at all)
+  calls such a handler with the action unchanged, and if it returns from a fault that is not ours the
+  fault loops at 100 % CPU, where without us xnu ends the process. A regression on macOS only;
+  workaround: install the guard handler before such a handler. Tested: `loader_guard` case 17 checks
+  that the flag stays hidden.
 * **macOS: sent signals look like faults** (LESSONS 57): xnu gives a sent SIGSEGV/SIGBUS a positive
   `si_code`, and its `si_addr` is the thread's last page-fault address (x86-64 `es.faultvaddr`, arm64
   `es.far`; `bsd/dev/{i386,arm}/unix_signal.c`). For a thread running memory-heavy wasm that address is
