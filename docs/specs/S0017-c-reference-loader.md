@@ -2399,3 +2399,12 @@ When approved and implemented:
   ctests listed and "21 cases, two copies", pytest with no guard skip, CoreMark guard and explicit, S5 in guard,
   explicit and `auto`, `spec_diff` both ways in guard and explicit, GC stress explicit); the check that the guard
   file is refused is gone with the build that refused it. Docstrings and TESTING updated.
+* 2026-12-27: step 7c accepted (CI `ci` run 52035801665, 1de61fa; macOS arm64, `arm64-bti` and `test (pypy3.11)`
+  from its rerun). Both Macs, the default `build/native`: the four `loader_` tests listed, "21 cases, two copies";
+  `pytest -rs tests/cloader` 128 passed, 7 skipped, no guard skip; CoreMark guard and explicit valid; S5 in guard,
+  explicit and `auto` pass 64 229, fail 0, skip 1 233; `spec_diff` empty both ways; GC stress 905. Stack bounds:
+  intel 65 528 KiB, arm64 65 504 KiB. In the first attempt macOS arm64 was not acquired by a runner (Decision 13
+  (8)); `arm64-bti` hung after the Python side of its spec group (1 263, 0 failures) in
+  `cloader-jit-aarch64` under QEMU, silent until the 6-hour limit, and passed on rerun in 8 minutes (Linux code
+  unchanged by 7c; cause not found, a second hang is investigated); `test (pypy3.11)`'s RSS bound in
+  `test_move_past_4_gib` (71 MB over 64 MiB) passed on rerun.
