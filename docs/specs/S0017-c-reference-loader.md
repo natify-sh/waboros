@@ -6,7 +6,7 @@ status: approved
 superseded_by:
 related: [D18, D23, D32, D34, D36, D47, D50, D54, D56, D58, D60, D61, D62, D64, D65, D66, D68, D69, D70, D71, D72, D73, D74, D75, D79, R2, R3, R6, S0001, S0003, S0006, S0013, S0014, S0015, S0016]
 owner: maintainer
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # S0017 The C reference loader
@@ -2385,3 +2385,10 @@ When approved and implemented:
   flag, called the returning handler with the action unchanged, and the fault looped; the `raise` above never
   ran and is removed. On Darwin case 17 now checks that the flag reads back absent (exit 0); the gap stays
   (LESSONS 179). Linux unchanged.
+* 2026-12-21: step 7b accepted (CI `ci` run 50890449947, 1cc54f6). Both Macs, `build/native-guard`: ctest 0 failures
+  with the four `loader_` tests listed, `loader_guard` "21 cases, two copies" (case 6 skipped with its reason);
+  `pytest -rs tests/cloader` 128 passed, 7 skipped, no guard skip (the committed set once, the vectored handler
+  ×3, the mixed engine, CET ×2); CoreMark guard and explicit `--check` valid; S5 in guard, explicit and `auto`
+  with the walk check pass 64 229, fail 0, skip 1 233; `spec_diff` empty both ways in guard and explicit. The
+  default build (step 7a's step) unchanged. `platforms` jobs `macOS arm64` and `artifacts macos-26` of that
+  commit were not acquired by a runner (capacity, Decision 13 (8)).
