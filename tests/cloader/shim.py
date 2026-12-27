@@ -259,7 +259,7 @@ def compile_thin(wasm: bytes, target: str) -> bytes:
 def compile_mode() -> Iterator[None]:
     """The bounds mode for the Python compiler: as `WABOROS_JIT_BOUNDS` gives (B9). The one
     exception is `auto` where this build of the C loader has no guard handler (a build without
-    `WABOROS_GUARD`; macOS by default until step 7c): there `auto` compiles explicit code, as `auto`
+    `WABOROS_GUARD`): there `auto` compiles explicit code, as `auto`
     does on a row without a verified handler. `guard` stays guard and is refused at step 5. Not
     thread-safe: it sets the variable for the duration."""
     old = os.environ.get("WABOROS_JIT_BOUNDS")
@@ -281,11 +281,8 @@ def guard_row() -> bool:
     step 4a; aarch64 since step 6a, ON by default since CI showed item 3 in guard mode, A8)? There a
     build without it is a failure under WABOROS_JIT_REQUIRE=1, not a skip. Windows x64 and ARM64
     since step 8b, ON by default since CI showed item 3 in guard mode there (Decision 12 (8)). macOS
-    x86-64 and arm64 (step 7b) have it only in a `-DWABOROS_GUARD=ON` build until step 7c:
-    `WABOROS_CLOADER_GUARD=1` says the library is such a build (CI's `build/native-guard`)."""
-    if sys.platform == "darwin" and os.environ.get("WABOROS_CLOADER_GUARD") == "1":
-        return True
-    return MACHINE in (62, 183) and guard.host_row() in ("linux-glibc", "win32")
+    x86-64 and arm64 since step 7b, ON by default since step 7c (Decision 13 (10))."""
+    return MACHINE in (62, 183) and guard.host_row() in ("linux-glibc", "win32", "darwin")
 
 
 @functools.cache

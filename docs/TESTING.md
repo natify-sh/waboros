@@ -186,22 +186,20 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   poison) with `spec_diff` empty both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` on the
   same runner (Decision 12 (10): parity, not Linux's counts). Locally the Windows sources are only compiled
   (mingw-w64 x64 linked, `clang --target=aarch64-w64-mingw32`): wine does not start here.
-  S0017 step 7a (macOS x86-64 and arm64, no C handler yet): `cloader` on `macos-26` and `macos-26-intel`, in a
-  step of its own, lists `loader_entry` and `loader_link`, prints the main thread's stack bounds as the loader
-  sees them (`loader_entry`'s `stack:` line, with `RLIMIT_STACK` and `pthread_get_stacksize_np`), runs
-  `tests/cloader` (`WABOROS_JIT_REQUIRE=1`, faulthandler kept; the shim finds `libwaboros_loader_shared.dylib` by
-  its Mach-O cputype and refuses a universal file) and fails on any skip but the named ones, CoreMark explicit
-  through `waboros_run` with `--check`, the guard CoreMark file refused at check 5, and `step5.txt` explicit on
-  `cloader-jit-<arch>` (walk check; `gc/` and `exceptions/` also under stress and poison) with `spec_diff` empty
-  both ways against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). S0017 step 7b (the C handler
-  on SIGSEGV and SIGBUS, OFF by default on macOS until 7c): a second macOS step builds `build/native-guard` with
-  `-DWABOROS_GUARD=ON`, runs its ctest with `loader_guard` (the Darwin table of endings: a fault on a PROT_NONE page
-  is SIGBUS; case 6 skipped, LESSONS 57; case 17 checks that xnu hides `SA_RESETHAND`, LESSONS 179; "21 cases, two copies" required; case 20, the control of case 17 without our handler, is printed, not checked) and `loader_link_guard` listed, then
-  `tests/cloader` on that library (`WABOROS_LOADER_LIB`, and `WABOROS_CLOADER_GUARD=1` so that a refused install
-  fails instead of skipping; no guard skip allowed; `test_guard.py` checks both signals), CoreMark guard and
-  explicit with `--check`, `step5.txt` in guard, explicit and `auto` (walk check) and `spec_diff` both ways in guard
-  and explicit. Locally the loader is only compiled and linked with `uvx --from ziglang python -m ziglang cc
-  -target {aarch64,x86_64}-macos` (13 (12)), also with `-DWABOROS_GUARD=1`.
+  S0017 steps 7a-7c (macOS x86-64 and arm64; the C handler on SIGSEGV and SIGBUS since 7b, ON by default since
+  7c): `cloader` on `macos-26` and `macos-26-intel`, in a step of its own, lists `loader_entry`, `loader_link`,
+  `loader_guard` and `loader_link_guard`, requires `loader_guard`'s "21 cases, two copies" (the Darwin table of
+  endings: a fault on a PROT_NONE page is SIGBUS; case 6 skipped, LESSONS 57; case 17 checks that xnu hides
+  `SA_RESETHAND`, LESSONS 179; case 20, the control of case 17 without our handler, is printed, not checked),
+  prints the main thread's stack bounds as the loader sees them (`loader_entry`'s `stack:` line, with
+  `RLIMIT_STACK` and `pthread_get_stacksize_np`), runs `tests/cloader` (`WABOROS_JIT_REQUIRE=1`, faulthandler
+  kept; the shim finds `libwaboros_loader_shared.dylib` by its Mach-O cputype and refuses a universal file;
+  `test_guard.py` checks both signals) and fails on any skip but the named non-guard ones, CoreMark guard and
+  explicit through `waboros_run` with `--check`, `step5.txt` on `cloader-jit-<arch>` in guard, explicit and `auto`
+  (walk check; `gc/` and `exceptions/` also under stress and poison, explicit) with `spec_diff` empty both ways
+  in guard and explicit against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). Locally the
+  loader is only compiled and linked with `uvx --from ziglang python -m ziglang cc -target
+  {aarch64,x86_64}-macos` (13 (12)), also with `-DWABOROS_GUARD=1`.
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
   `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.

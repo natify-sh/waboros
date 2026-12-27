@@ -15,14 +15,8 @@ option(WABOROS_WITH_COMPILER "link the embedded compiler (D68; nothing yet)" OFF
 option(WABOROS_WITH_GC "the GC heap, the services, the collector's driver (gc.c); OFF: heap files refused" ON)
 # the handler's code exists on Linux glibc, Windows and macOS, x86-64 and aarch64; ON by default where the row is verified
 # in CI (S0017 "Rows", D47 rule 3; aarch64: job arm64, run 48118746342, A8; Windows x64 and ARM64: job cloader, run
-# 48989061643, Decision 12 (8)). macOS (step 7b): OFF by default until CI's guard build has passed (Decision 13 (10))
-if(APPLE)
-  set(_guard_default OFF)
-else()
-  set(_guard_default ON)
-endif()
-option(WABOROS_GUARD "the guard-page fault handler (S0017 steps 4a, 6a, 8b, 7b: Linux glibc, Windows, macOS)"
-  ${_guard_default})
+# 48989061643, Decision 12 (8); macOS x86-64 and arm64: job cloader's guard build, run 50890449947, Decision 13 (10))
+option(WABOROS_GUARD "the guard-page fault handler (S0017 steps 4a, 6a, 8b, 7b: Linux glibc, Windows, macOS)" ON)
 set(WABOROS_COLLECTOR_WBO "" CACHE FILEPATH "a collector .wbo to embed (path 2 of the GC collector, S0017)")
 if(WABOROS_WITH_COMPILER OR PROJECT_IS_TOP_LEVEL)
   set(_sljit_default ON)

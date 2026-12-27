@@ -133,7 +133,8 @@ Taken on 2026-11-25 on the revised draft's questions:
     whether to move the row to another pool. (9) Apple Clang `address,undefined` (item 8) is step 7d,
     required on both Macs, ctest and `waboros_run` only, with `handle_sigbus=0`; `function` tried
     once. (10) `WABOROS_GUARD` is OFF on Apple through 7b (CI's guard build with
-    `WABOROS_CLOADER_GUARD=1`), then ON in its own commit naming both macOS runs (7c). (11)
+    `WABOROS_CLOADER_GUARD=1`), then ON in its own commit naming both macOS runs (7c: run
+    50890449947, both Macs; the guard build and the variable are gone). (11)
     Acceptance as Decision 12 (10): fail 0 and an empty `spec_diff` against the Python loader on the
     same runner; CoreMark `--check` required, its times not. (12) Before a push, the loader is
     compiled and linked for `aarch64-macos` and `x86_64-macos` with `uvx --from ziglang python -m
@@ -2392,3 +2393,9 @@ When approved and implemented:
   with the walk check pass 64 229, fail 0, skip 1 233; `spec_diff` empty both ways in guard and explicit. The
   default build (step 7a's step) unchanged. `platforms` jobs `macOS arm64` and `artifacts macos-26` of that
   commit were not acquired by a runner (capacity, Decision 13 (8)).
+* 2026-12-21: step 7c, `WABOROS_GUARD` ON on macOS (Decision 13 (10); 7b's guard build passed on both Macs in
+  run 50890449947): CMake's Apple default removed, the option plainly ON; `shim.guard_row` with `darwin`;
+  `WABOROS_CLOADER_GUARD` removed; CI `cloader`'s two macOS steps merged into one on `build/native` (the guard
+  ctests listed and "21 cases, two copies", pytest with no guard skip, CoreMark guard and explicit, S5 in guard,
+  explicit and `auto`, `spec_diff` both ways in guard and explicit, GC stress explicit); the check that the guard
+  file is refused is gone with the build that refused it. Docstrings and TESTING updated.

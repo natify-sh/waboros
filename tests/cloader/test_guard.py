@@ -9,8 +9,8 @@ us. The C handler runs on Linux glibc x86-64 (step 4a) and, by default since A8,
 aarch64 (step 6a); on Windows x64 and ARM64 (step 8b, a vectored handler; by default since
 Decision 12 (8)): both install orders with nested calls, faulthandler enabled after ours (in front
 of it, reporting the guard fault, which is still a trap: Decision 12 (3)), a foreign fault reaching
-ctypes' own `__except`. On macOS x86-64 and arm64 (step 7b, SIGSEGV and SIGBUS; built with
-WABOROS_GUARD until step 7c): the POSIX cases, with both signals where the installed handler is
+ctypes' own `__except`. On macOS x86-64 and arm64 (step 7b, SIGSEGV and SIGBUS; ON by default
+since step 7c): the POSIX cases, with both signals where the installed handler is
 checked. Elsewhere these skip."""
 
 import os
