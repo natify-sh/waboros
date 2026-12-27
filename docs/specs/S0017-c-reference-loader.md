@@ -2408,3 +2408,7 @@ When approved and implemented:
   `cloader-jit-aarch64` under QEMU, silent until the 6-hour limit, and passed on rerun in 8 minutes (Linux code
   unchanged by 7c; cause not found, a second hang is investigated); `test (pypy3.11)`'s RSS bound in
   `test_move_past_4_gib` (71 MB over 64 MiB) passed on rerun.
+* 2026-12-27: step 7d, Apple Clang sanitizers (item 8, Decision 13 (9)): in `cloader`, after the macOS step, a
+  required step builds `build/asan` (`address,undefined`, `-fno-sanitize-recover=all`) and runs `ctest -R loader_`
+  and `waboros_run` as step 8d (CoreMark both modes, `small` with the collector, every trap) with
+  `handle_segv=0:handle_sigbus=0`; a second step tries `function` once with `continue-on-error`. TESTING updated.

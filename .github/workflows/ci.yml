@@ -471,6 +471,44 @@ jobs:
           done
           WABOROS_JIT_BOUNDS=explicit WABOROS_JIT_GC_STRESS=1 WABOROS_JIT_GC_POISON=1 \
             uv run python -m tests.spec.run --engine cloader-jit-$A $(grep -E '^(gc|exceptions)/' tests/cloader/step5.txt)
+      # S0017 step 7d (item 8, Decision 13 (9)): Apple Clang address,undefined, ctest and waboros_run only (as 8d), on the
+      # files of the step above; SIGSEGV and SIGBUS left to the guard handler (handle_segv=0:handle_sigbus=0). Required on
+      # both Macs. Each command's status is its own (LESSONS 177)
+      - if: runner.os == 'macOS'
+        run: |
+          set -o pipefail
+          A=x86_64; [ "$RUNNER_ARCH" = ARM64 ] && A=aarch64
+          cmake -S native -B build/asan -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          cmake --build build/asan
+          ctest --test-dir build/asan -R loader_ --output-on-failure
+          d=build/asan
+          for b in guard explicit; do
+            echo "== $b"
+            $d/waboros_run build/files/core.jit-$A-$b.wbo setup --wiring > core-san.txt
+            uv run python tools/run_coremark_jit.py --check core-san.txt
+            c=build/files/collector.jit-$A-$b.wbo
+            for f in tests/artifact/data/v1-d75-small-$A-$b.wbo tests/artifact/data/v1-d75-small-$A-$b-thin.wbo; do
+              r=$($d/waboros_run $f add 40 2 --collector $c); test "$r" = "i32 42"
+              r=$($d/waboros_run $f glob --collector $c); test "$r" = "i32 47"
+            done
+            while read -r x code; do $d/waboros_run build/files/traps.jit-$A-$b.wbo $x --expect-trap $code; done \
+              < build/files/traps.jit-$A-$b.expect
+          done
+        env:
+          ASAN_OPTIONS: handle_segv=0:handle_sigbus=0:detect_leaks=0
+          UBSAN_OPTIONS: handle_segv=0:handle_sigbus=0
+      # Decision 13 (9): `function` tried once (not required; its result goes to S0017 "Changes", then this step goes)
+      - if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          cmake -S native -B build/asan-fn -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined,function -fno-sanitize-recover=all"
+          cmake --build build/asan-fn
+          ctest --test-dir build/asan-fn -R loader_ --output-on-failure
+        env:
+          ASAN_OPTIONS: handle_segv=0:handle_sigbus=0:detect_leaks=0
+          UBSAN_OPTIONS: handle_segv=0:handle_sigbus=0
   sljit:
     # S0016: native/ (sljit through CMake alone): the build, ctest (frames, stubs, baseline bytes,
     # the consumer projects); then jit-sljit-x86_64 (tests/sljit) at parity with jit-x86_64.
