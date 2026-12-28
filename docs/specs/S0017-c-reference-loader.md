@@ -132,7 +132,7 @@ Taken on 2026-11-25 on the revised draft's questions:
     `timeout-minutes: 60`; after three attempts in a day with no runner the orchestrator asks
     whether to move the row to another pool. (9) Apple Clang `address,undefined` (item 8) is step 7d,
     required on both Macs, ctest and `waboros_run` only, with `handle_sigbus=0`; `function` tried
-    once. (10) `WABOROS_GUARD` is OFF on Apple through 7b (CI's guard build with
+    once, and required since that try passed on both Macs (run 52186792443, maintainer 2026-12-28). (10) `WABOROS_GUARD` is OFF on Apple through 7b (CI's guard build with
     `WABOROS_CLOADER_GUARD=1`), then ON in its own commit naming both macOS runs (7c: run
     50890449947, both Macs; the guard build and the variable are gone). (11)
     Acceptance as Decision 12 (10): fail 0 and an empty `spec_diff` against the Python loader on the
@@ -2412,3 +2412,8 @@ When approved and implemented:
   required step builds `build/asan` (`address,undefined`, `-fno-sanitize-recover=all`) and runs `ctest -R loader_`
   and `waboros_run` as step 8d (CoreMark both modes, `small` with the collector, every trap) with
   `handle_segv=0:handle_sigbus=0`; a second step tries `function` once with `continue-on-error`. TESTING updated.
+* 2026-12-28: step 7d accepted (CI `ci` run 52186792443, 45399bd; macOS arm64 from its rerun, attempt 2, after
+  no runner in attempt 1; `platforms` `macOS x86_64` lost its runner once and passed on rerun). Both Macs: ctest
+  `loader_` 8 of 8, CoreMark guard and explicit `--check`, `small` with the collector `i32 42` and `i32 47`, the
+  12 traps in both modes with their codes, no sanitizer report; the `function` try: ctest 8 of 8, no report. By
+  the maintainer's choice `function` joins the required step (Decision 13 (9)) and the try step is gone.

@@ -200,11 +200,11 @@ tools installed on CPython 3.11, 3.15 and 3.15t; PyPy 3.11 is checked in CI).
   in guard and explicit against `WABOROS_JIT_ARTIFACT=1 --engine jit-<arch>` (Decision 13 (11)). Locally the
   loader is only compiled and linked with `uvx --from ziglang python -m ziglang cc -target
   {aarch64,x86_64}-macos` (13 (12)), also with `-DWABOROS_GUARD=1`.
-  Step 7d (Decision 13 (9)): a step after it builds `build/asan` with Apple Clang `-fsanitize=address,undefined
+  Step 7d (Decision 13 (9)): a step after it builds `build/asan` with Apple Clang `-fsanitize=address,undefined,function
   -fno-sanitize-recover=all` and runs `ctest -R loader_` and `waboros_run` (CoreMark guard and explicit with
   `--check`, the committed `small` files with the collector, every trap of `traps.wat` in both modes) with
-  `ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:detect_leaks=0`; required on both Macs. `function` is tried once in
-  a step that may fail (its result goes to S0017 "Changes").
+  `ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:detect_leaks=0`; required on both Macs (`function` since its one try
+  passed on both, run 52186792443).
   `loader_entry`'s run-rewrite-run case catches a missing I-cache flush only natively, on a CPU
   without DIC/IDC: QEMU passes it either way. `arm64-bti` runs the `loader_` ctests and both engines (explicit) under
   `qemu-aarch64 -cpu max` with BTI enforced; `loader_entry`'s pad-less C entry must die of SIGILL there.
