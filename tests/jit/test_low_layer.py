@@ -1,8 +1,9 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false
 """S0011: the memory bounds checks, the bulk-memory and table end checks and the element check,
 written once (`jit/common/lower.py`) over each backend's low layer. Every immediate range of the
-low-layer contract (LESSONS 83) and every path of the checks, run on this machine's JIT: the
-outcomes equal `pyc`'s and the traps are where the bounds say. (Until S0011 step 4 the same
+low-layer contract (LESSONS 83) and every path of the checks, run on this machine's JIT and on its
+`jit-sljit` (S0019 Q4) where native/ is built: the outcomes equal `pyc`'s and the traps are where
+the bounds say. (Until S0011 step 4 the same
 modules were also compared byte for byte with the per-backend code; step 4 compared the D35 lists
 once, S0011 "Identity".)"""
 
@@ -72,6 +73,10 @@ def _text(off64: bool) -> str:
                 for ea in C64:
                     body = f"({op} {m} (i64.const {ea - (1 << 64) if ea >> 63 else ea}))"
                     fs.append(_f(f"c{m}{size}@{ea}", "(result i64)", body))
+            # SIMD on an i64 memory: the index register reaches the SIMD lowering directly
+            for off in (0, 8, 65520, 1 << 32):
+                body = f"(i64x2.extract_lane 1 (v128.load {m} offset={off} (local.get 0)))"
+                fs.append(_f(f"v{m}+{off}", "(param i64) (result i64)", body))
         # minimum 0 pages, so k > lo for every access: the carry path without an offset
         mems += " (memory $e i64 0)"
         fs.append(_f("grow$e", "(result i64)", "(memory.grow $e (i64.const 1))"))
@@ -179,6 +184,18 @@ def test_k_at_two_to_the_31_compiles(
     base.TARGETS[target]().compile(mod)
 
 
+# The machine's JIT and its development compiler (`jit-sljit-<arch>`, S0016), which implements
+# the same low layer (S0019 Q4): the behaviour tests run on both.
+SLJIT = f"jit-sljit-{JIT[4:]}"
+
+
+@pytest.fixture(params=[JIT, SLJIT])
+def jit(request: pytest.FixtureRequest) -> str:
+    if request.param not in base.TARGETS:
+        pytest.skip(f"{request.param} needs native/'s library (S0016)")
+    return cast(str, request.param)
+
+
 @pytest.fixture(params=["guard", "explicit"])
 def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     native(JIT)
@@ -189,11 +206,11 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     return cast(str, request.param)
 
 
-def test_boundaries_match_pyc(mode: str) -> None:
+def test_boundaries_match_pyc(jit: str, mode: str) -> None:
     """Every export at the bound's edges, on this machine: `pyc`'s outcome (stores read back by
     the loads after them), and a trap exactly where the access does not fit."""
     wasm = wat(_text(True))
-    new, old = build(wasm), build(wasm, "pyc")
+    new, old = build(wasm, jit), build(wasm, "pyc")
     page = 1 << 16
     calls: list[tuple[str, tuple[int, ...], bool]] = []  # (export, args, out of bounds)
     for m in ("$a", "$b"):
@@ -213,6 +230,10 @@ def test_boundaries_match_pyc(mode: str) -> None:
                 if i >= 0:
                     calls.append((f"v{m}+{off}", (i,), i + off + 16 > page))
     for m in ("$c", "$d"):
+        for off in (0, 8, 65520, 1 << 32):
+            for i in sorted({0, page - off - 16, page - off - 15, M64}):
+                if 0 <= i <= M64:
+                    calls.append((f"v{m}+{off}", (i,), i + off + 16 > page))
         for size in SIZES:
             for off in OFF64:
                 last = page - off - size
@@ -236,13 +257,16 @@ def _pts(w: bool, size: int) -> list[int]:
     return [0, 1, size - 1, size, size + 1, M32] + [1 << 32, 1 << 63, M64 - 1, M64] * w
 
 
-def test_end_and_element_checks_match_pyc(mode: str) -> None:
+def test_end_and_element_checks_match_pyc(jit: str, mode: str) -> None:
     """On this machine: fills and copies (each range at its width, n the narrower) and element
     accesses at the bound, one past it and where the end wraps 2**64: `pyc`'s outcomes,
     TABLE/MEMORY_OUT_OF_BOUNDS exactly where the range does not fit. Also the tables whose words
     lie past context word 4096."""
     texts = (_bulk_text(), _many_tables())
-    builds = {"jit": [build(wat(t)) for t in texts], "pyc": [build(wat(t), "pyc") for t in texts]}
+    builds = {
+        "jit": [build(wat(t), jit) for t in texts],
+        "pyc": [build(wat(t), "pyc") for t in texts],
+    }
     calls: list[tuple[int, str, tuple[int, ...], bool, TrapCode]] = []
     for group, code, fill, copy in (
         (MEMS, TrapCode.MEMORY_OUT_OF_BOUNDS, "memoryfill", "memorycopy"),
@@ -298,13 +322,13 @@ def _big(i64: bool) -> str:
 
 
 @pytest.mark.parametrize("i64", [False, True], ids=["i32", "i64"])
-def test_two_gib_memories(mode: str, i64: bool) -> None:
+def test_two_gib_memories(jit: str, mode: str, i64: bool) -> None:
     """In bounds past 2**31, on memory 0 and memory 1: the constant-address form S0011 changed on
     x86-64 and the i64 `k <= lo` path at k = 2**31. Values are read back where the access fits,
     and it traps exactly at the bound."""
     wasm = wat(_big(i64))
     try:  # two 2 GiB memories committed at once: a commit limit (Windows, containers) may refuse
-        inst = build(wasm)
+        inst = build(wasm, jit)
     except MemoryError as e:  # the clean refusal S0009 requires; the forms are not reachable here
         pytest.skip(f"this host cannot commit two 2 GiB memories: {e}")
     for m in ("$a", "$b"):

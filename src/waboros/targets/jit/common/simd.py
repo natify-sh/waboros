@@ -18,6 +18,7 @@ from typing import Any
 from waboros.frontend import simd as fs
 from waboros.targets.jit.common import compiler as core
 from waboros.targets.jit.common.backend import Imm, Operand, Slot
+from waboros.targets.jit.common.lir import V128_GLOBAL_GET
 
 V128 = 0x7B
 M64 = (1 << 64) - 1
@@ -161,7 +162,7 @@ def select(fn: "core._Func") -> None:
 
 
 def global_get(fn: "core._Func", op: int, word: int, indirect: bool) -> None:
-    if op == 0x23:
+    if op == V128_GLOBAL_GET:
         fn.b.simd(fn.f, op, Slot(_top(fn)), (), (word, indirect), a64=False, lo=0)
         _push2(fn)
     else:

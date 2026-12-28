@@ -6,7 +6,7 @@ status: implemented
 superseded_by:
 related: [D9, D19, D25, D35, D46, S0002]
 owner: maintainer
-updated: 2026-11-05
+updated: 2026-12-08
 ---
 
 # S0010 pyc: leaving nested blocks without `_br` ladders
@@ -85,7 +85,7 @@ output also compiles on CPython 3.11.
   * other `pyc` speed ideas from the experiment (range compares on compact ints, `memoryview`
     casts, local aliases, the wrap form). The ideas measured and rejected only go into BENCHMARKS.md
     (step 0);
-  * `mpy`-specific work beyond staying valid (phase 7);
+  * `mpy`-specific work beyond staying valid (phase 8);
   * the JITs. They have real jumps; their D35 lists do not change;
   * fixing LESSONS 22 (100 indentation levels). The switch lowering may reduce depth, but it is not
     promised and not a goal (step 0 records the max depth);
@@ -256,7 +256,7 @@ The new emission uses only constructs the codegen already emits: `if/elif/else`,
 interpreter (Q5). Checks:
 * the CI matrix (3.11–3.15, 3.15t, PyPy 3.11) runs the spec suite on `pyc` as today;
 * step 0 and the last step compile the generated sources of CoreMark and the corpus with
-  `micropython` where it is installed. The unix port is not in CI before phase 7, so this is a
+  `micropython` where it is installed. The unix port is not in CI before phase 8, so this is a
   manual check recorded in the step's report;
 * the max indentation depth (LESSONS 22): no move puts a line deeper than `SINK_MAXIND` (90 levels),
   so the CPython limit of 100 levels and the 20 statically nested blocks (LESSONS 2) are not reached

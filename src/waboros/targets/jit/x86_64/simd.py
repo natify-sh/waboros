@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 
 from waboros.frontend import simd as fs
 from waboros.targets.jit.common.backend import Dst, Imm, Operand, Reg, Slot
+from waboros.targets.jit.common.lir import V128_GLOBAL_GET, V128_GLOBAL_SET
 from waboros.targets.jit.common.simd import MOVES, shape
 from waboros.targets.jit.x86_64.encoder import R12, R15, RCX, RDX, Asm, Mem
 
@@ -463,13 +464,14 @@ def emit(
 ) -> None:  # fmt: skip
     global _SHUF
     a = b.a
-    if op in (0x23, 0x24):  # (word, indirect): an imported global is a pointer to the owner's
+    # a v128 global, imm (word, indirect): an imported global is a pointer to the owner's
+    if op == V128_GLOBAL_GET or op == V128_GLOBAL_SET:
         g = Mem(R15, 8 * imm[0])
         if imm[1]:
             a.mov(RCX, g, w=True)
             g = Mem(RCX)
-        movups(a, 0, g if op == 0x23 else _slot(args[0]), False)
-        movups(a, 0, _slot(dst) if op == 0x23 else g, True)
+        movups(a, 0, g if op == V128_GLOBAL_GET else _slot(args[0]), False)
+        movups(a, 0, _slot(dst) if op == V128_GLOBAL_GET else g, True)
         return
     kind, size, signed = shape(op)
     kind = INLINE.get(op, kind)

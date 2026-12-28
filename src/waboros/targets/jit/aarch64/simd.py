@@ -27,6 +27,7 @@ from waboros.frontend import simd as fs
 from waboros.targets.jit.aarch64.abi import CTX, FRAME
 from waboros.targets.jit.aarch64.encoder import ZR, Asm
 from waboros.targets.jit.common.backend import Dst, Imm, Operand, Reg, Slot
+from waboros.targets.jit.common.lir import V128_GLOBAL_GET, V128_GLOBAL_SET
 from waboros.targets.jit.common.simd import MOVES, shape
 
 if TYPE_CHECKING:
@@ -357,12 +358,13 @@ def emit(
     imm: tuple[int, ...], a64: bool, lo: int,
 ) -> None:  # fmt: skip
     a = b.a
-    if op in (0x23, 0x24):  # (word, indirect): an imported global is a pointer to the owner's
+    # a v128 global, imm (word, indirect): an imported global is a pointer to the owner's
+    if op == V128_GLOBAL_GET or op == V128_GLOBAL_SET:
         g, off = CTX, 8 * imm[0]
         if imm[1]:
             b._word(True, 9, CTX, off)
             g, off = 9, 0
-        if op == 0x23:
+        if op == V128_GLOBAL_GET:
             ldst_q(a, True, 0, g, off)
             ldst_q(a, False, 0, FRAME, _slot(dst))
         else:

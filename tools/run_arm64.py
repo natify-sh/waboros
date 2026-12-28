@@ -29,7 +29,7 @@ if __name__ == "__main__":
     if not (SITE / "wasmtime").exists():  # pytest; wasmtime for the tests' wat2wasm
         pip = ["uv", "pip", "install", "--target", str(SITE), "--python-version", "3.13"]
         plat = ["--python-platform", "aarch64-unknown-linux-gnu"]
-        subprocess.run([*pip, *plat, "pytest", "wasmtime==50.0.1"], check=True)
+        subprocess.run([*pip, *plat, "pytest", "wasmtime==51.0.0"], check=True)
     env = {**os.environ, "PYTHONPATH": f"{SITE}{os.pathsep}{ROOT / 'src'}{os.pathsep}{ROOT}"}
     env["QEMU_LD_PREFIX"] = "/usr/aarch64-linux-gnu"  # children started through binfmt find libc
     cmd = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", py, *sys.argv[1:]]
